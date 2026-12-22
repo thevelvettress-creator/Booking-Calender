@@ -1,4 +1,4 @@
-const CACHE_NAME = 'velvet-tress-shell-v4';
+const CACHE_NAME = 'velvet-tress-shell-v5';
 const APP_SHELL = [
   './',
   './index.html',
@@ -6,7 +6,8 @@ const APP_SHELL = [
   './db.js',
   './sync.js',
   './app.js',
-  './manifest.json'
+  './manifest.json',
+  './assets/vt-logo.png'
 ];
 
 self.addEventListener('install', event => {
