@@ -1,4 +1,4 @@
-const CACHE_NAME = 'velvet-tress-shell-v3';
+const CACHE_NAME = 'velvet-tress-shell-v4';
 const APP_SHELL = [
   './',
   './index.html',
