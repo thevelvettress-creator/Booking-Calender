@@ -27,15 +27,21 @@
     <div id="storageWarn" class="warn-banner hidden"></div>
     <section id="view-dashboard"></section>
     <section id="view-bookings" class="hidden"></section>
+    <section id="view-calendar" class="hidden"></section>
     <section id="view-followups" class="hidden"></section>
     <section id="view-customers" class="hidden"></section>
     <section id="view-sync" class="hidden"></section>
   </main>
 
+  <div id="bookingModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" id="bookingModalBody"></div>
+  </div>
+
   <nav class="bottom-nav">
     <button data-tab="dashboard" class="active">Dashboard</button>
     <button data-tab="bookings">Bookings</button>
-    <button data-tab="followups">Follow-ups</button>
+    <button data-tab="calendar">Calendar</button>
+    <button data-tab="followups">Today's Follow-up</button>
     <button data-tab="customers">Customers</button>
     <button data-tab="sync">Sync & Settings</button>
   </nav>
