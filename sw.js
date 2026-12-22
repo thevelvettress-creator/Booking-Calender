@@ -1,4 +1,4 @@
-const CACHE_NAME = 'velvet-tress-shell-v1';
+const CACHE_NAME = 'velvet-tress-shell-v2';
 const APP_SHELL = [
   './',
   './index.html',
@@ -29,6 +29,12 @@ self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
   if (url.origin !== location.origin) return;
   event.respondWith(
-    caches.match(event.request).then(cached => cached || fetch(event.request))
+    fetch(event.request)
+      .then(res => {
+        const clone = res.clone();
+        caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+        return res;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
