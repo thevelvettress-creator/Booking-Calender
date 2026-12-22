@@ -8,10 +8,15 @@ let activeTab = 'dashboard';
 let bookingFilter = 'ALL'; // ALL | Green | Red | Yellow | Completed | NotInterested
 let calMonthDate = new Date();
 calMonthDate.setDate(1);
-let selectedCalDate = new Date().toISOString().slice(0, 10);
+let selectedCalDate = localTodayIso();
 
-function todayIso() {
-  return new Date().toISOString().slice(0, 10);
+// Always use device's current local date (YYYY-MM-DD)
+function localTodayIso() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 function showBanner(msg) {
@@ -83,10 +88,10 @@ function calDotClass(b) {
 function formatTimeOpt(t) { return t ? t : 'Not set'; }
 function formatDurOpt(d) { return d ? `${d}m` : 'Optional'; }
 
-// Automatically shift Confirmed bookings to Completed after booking date has passed
+// Automatically shift Confirmed bookings to Completed after current local date has passed
 async function autoCompletePastConfirmed() {
   const bookings = await getAll('bookings');
-  const today = todayIso();
+  const today = localTodayIso();
   const now = new Date().toISOString();
   let changed = false;
   for (const b of bookings) {
@@ -95,8 +100,8 @@ async function autoCompletePastConfirmed() {
       const discussions = Array.isArray(b.discussions) ? [...b.discussions] : [];
       discussions.push({
         id: uuid(),
-        date: now.slice(0, 10),
-        time: now.slice(11, 16),
+        date: today,
+        time: new Date().toTimeString().slice(0, 5),
         note: 'Automatically shifted to Completed after booking date'
       });
       const updated = {
@@ -130,8 +135,8 @@ async function updateBookingShift(recordId, nextStage, nextProb, label) {
   const discussions = Array.isArray(existing.discussions) ? [...existing.discussions] : [];
   discussions.push({
     id: uuid(),
-    date: now.slice(0, 10),
-    time: now.slice(11, 16),
+    date: localTodayIso(),
+    time: new Date().toTimeString().slice(0, 5),
     note: `Shifted status to ${nextStage}${nextProb ? ' (' + nextProb + ')' : ''}`
   });
   const updated = {
@@ -189,6 +194,7 @@ async function openNewBookingModal() {
     alert('Unlock Owner Mode in Sync & Settings to create bookings.');
     return;
   }
+  let uploadedCustomerPhoto = '';
   const modal = document.getElementById('newBookingModal');
   const body = document.getElementById('newBookingModalBody');
   body.innerHTML = `
@@ -199,13 +205,16 @@ async function openNewBookingModal() {
     <form id="newBookingForm">
       <input name="customer_name" placeholder="Customer name *" required />
       <input name="phone" placeholder="Phone number *" required />
+      <label style="font-size:12px;color:var(--muted)">Customer Photo (Optional)</label>
+      <input id="newBookingPhotoInput" type="file" accept="image/*" />
+      <img id="newBookingPhotoPreview" class="cust-photo-preview hidden" alt="Customer preview" />
       <label style="font-size:12px;color:var(--muted)">Service *</label>
       <select name="service" required>
         <option value="Bridal booking">Bridal booking</option>
         <option value="Party makeup">Party makeup</option>
       </select>
       <label style="font-size:12px;color:var(--muted)">Date *</label>
-      <input name="date" type="date" value="${selectedCalDate}" required />
+      <input name="date" type="date" value="${selectedCalDate || localTodayIso()}" required />
       <div class="grid-2">
         <div>
           <label style="font-size:12px;color:var(--muted)">Time (Optional)</label>
@@ -244,6 +253,20 @@ async function openNewBookingModal() {
   document.getElementById('closeNewBookingBtn').onclick = () => modal.classList.add('hidden');
   modal.onclick = e => { if (e.target === modal) modal.classList.add('hidden'); };
 
+  const photoInput = document.getElementById('newBookingPhotoInput');
+  const photoPreview = document.getElementById('newBookingPhotoPreview');
+  photoInput.onchange = e => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      uploadedCustomerPhoto = reader.result;
+      photoPreview.src = uploadedCustomerPhoto;
+      photoPreview.classList.remove('hidden');
+    };
+    reader.readAsDataURL(file);
+  };
+
   document.getElementById('newBookingForm').onsubmit = async e => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -257,6 +280,7 @@ async function openNewBookingModal() {
       revision: 1,
       customer_name: fd.get('customer_name'),
       phone: fd.get('phone'),
+      customer_photo: uploadedCustomerPhoto || '',
       service: fd.get('service'),
       date: fd.get('date'),
       start_time: fd.get('start_time') || '',
@@ -277,6 +301,7 @@ async function openNewBookingModal() {
     modal.classList.add('hidden');
     updatePill('Pending Sync');
     await runSync(updatePill);
+    await autoCompletePastConfirmed();
     renderActive();
   };
 }
@@ -296,6 +321,13 @@ async function openBookingPopup(recordId) {
       <h3 style="margin:0">${b.booking_code || 'Booking'} — ${b.customer_name}</h3>
       <button class="btn btn-sm btn-outline" id="closeModalBtn">Close</button>
     </div>
+    ${b.customer_photo ? `<img src="${b.customer_photo}" class="cust-photo-detail" alt="${b.customer_name}" />` : ''}
+    ${owner ? `
+      <div style="margin-bottom:8px">
+        <label style="font-size:12px;color:var(--muted)">${b.customer_photo ? 'Change Customer Photo' : 'Add Customer Photo'}</label>
+        <input type="file" id="editCustomerPhotoInput" accept="image/*" />
+      </div>
+    ` : ''}
     <div class="card ${bookingCardClass(b)}" style="margin-bottom:10px">
       <p style="font-size:13px;margin:0;line-height:1.5">
         <strong>Phone:</strong> ${b.phone || '-'}<br>
@@ -324,7 +356,7 @@ async function openBookingPopup(recordId) {
     ${owner ? `
       <form id="modalFollowForm" style="border-top:1px solid var(--border);padding-top:10px;margin-top:8px">
         <strong>Add Follow-up Date & Discussion</strong>
-        <input type="date" name="followup_date" value="${b.followup_date || ''}" required />
+        <input type="date" name="followup_date" value="${b.followup_date || localTodayIso()}" required />
         <textarea name="discussion" placeholder="What was discussed with the customer?" required></textarea>
         <button class="btn btn-gold btn-sm" type="submit">Save Follow-up & Discussion</button>
       </form>
@@ -345,6 +377,24 @@ async function openBookingPopup(recordId) {
   document.getElementById('closeModalBtn').onclick = () => modal.classList.add('hidden');
   modal.onclick = e => { if (e.target === modal) modal.classList.add('hidden'); };
 
+  const editCustPhoto = document.getElementById('editCustomerPhotoInput');
+  if (editCustPhoto) {
+    editCustPhoto.onchange = e => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const now = new Date().toISOString();
+        const baseRev = Number(b.revision) || 1;
+        const updatedBooking = { ...b, customer_photo: reader.result, revision: baseRev + 1, updated_at: now, source: 'PWA' };
+        await putRecord('bookings', updatedBooking);
+        openBookingPopup(b.record_id);
+        renderActive();
+      };
+      reader.readAsDataURL(file);
+    };
+  }
+
   body.querySelectorAll('[data-shift]').forEach(btn => {
     btn.onclick = () => {
       const [id, st, pr, lbl] = btn.dataset.shift.split('|');
@@ -361,7 +411,7 @@ async function openBookingPopup(recordId) {
 
   const photoInput = document.getElementById('completedPhotoInput');
   if (photoInput) {
-    photoInput.onchange = async e => {
+    photoInput.onchange = e => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
       const reader = new FileReader();
@@ -371,7 +421,6 @@ async function openBookingPopup(recordId) {
         const nextPhotos = [...photos, reader.result];
         const updatedBooking = { ...b, photos: nextPhotos, revision: baseRev + 1, updated_at: now, source: 'PWA' };
         await putRecord('bookings', updatedBooking);
-        // Save locally right away; keep payload size manageable
         openBookingPopup(b.record_id);
         renderActive();
       };
@@ -388,7 +437,7 @@ async function openBookingPopup(recordId) {
       const note = fd.get('discussion');
       const now = new Date().toISOString();
       const baseRev = Number(b.revision) || 1;
-      const nextDisc = [...discussions, { id: uuid(), date: now.slice(0, 10), time: now.slice(11, 16), note }];
+      const nextDisc = [...discussions, { id: uuid(), date: localTodayIso(), time: new Date().toTimeString().slice(0, 5), note }];
       const updatedBooking = { ...b, followup_date: fuDate, discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
       await putRecord('bookings', updatedBooking);
       await queueOperation('bookings', b.record_id, baseRev, updatedBooking);
@@ -421,9 +470,10 @@ async function openBookingPopup(recordId) {
 }
 
 async function renderDashboard() {
+  await autoCompletePastConfirmed();
   const [bookings, followups] = await Promise.all([getAll('bookings'), getAll('followups')]);
   const active = bookings.filter(b => !b.is_deleted && b.stage !== 'Cancelled');
-  const today = todayIso();
+  const today = localTodayIso();
 
   const confirmedCount = active.filter(isConfirmedBooking).length;
   const likelyCount = active.filter(isLikelyBooking).length;
@@ -469,6 +519,7 @@ async function renderDashboard() {
 }
 
 async function renderBookings() {
+  await autoCompletePastConfirmed();
   const [bookings, owner] = await Promise.all([getAll('bookings'), isOwner()]);
   const active = bookings.filter(b => !b.is_deleted && b.stage !== 'Cancelled');
 
@@ -517,7 +568,8 @@ async function renderBookings() {
       <strong>${b.date || ''} ${b.start_time ? '• ' + b.start_time : ''} — ${b.customer_name}</strong>
       <div style="font-size:13px;margin:4px 0">${b.booking_code || ''} • ${b.service} • ${b.staff || 'Unassigned'}</div>
       <div style="font-size:12px;opacity:0.85">Stage: ${b.stage || 'Booked'}</div>
-      ${isCompletedBooking(b) && Array.isArray(b.photos) && b.photos.length ? `<div style="font-size:11px;margin-top:4px;font-weight:600">Photos: ${b.photos.length}</div>` : ''}
+      ${b.customer_photo ? `<div style="font-size:11px;margin-top:4px;font-weight:600">Customer photo attached</div>` : ''}
+      ${isCompletedBooking(b) && Array.isArray(b.photos) && b.photos.length ? `<div style="font-size:11px;margin-top:2px;font-weight:600">Completed Photos: ${b.photos.length}</div>` : ''}
       <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap" onclick="event.stopPropagation()">
         <a class="btn btn-sm btn-outline" href="tel:${b.phone}">Call</a>
         <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone, `Hello ${b.customer_name}, confirming your ${b.service} appointment at THE VELVET TRESS on ${b.date}.`)}">WhatsApp</a>
@@ -592,7 +644,7 @@ async function renderCalendar() {
         <strong>${monthLabel}</strong>
         <button class="btn btn-sm btn-outline" id="nextMonthBtn">Next</button>
       </div>
-      <div class="cal-hint">Swipe/scroll left for previous month • Swipe/scroll right for next month</div>
+      <div class="cal-hint">Swipe/scroll left for next month • Swipe/scroll right for previous month</div>
       <div class="cal-grid">${cells}</div>
     </div>
     <div class="card"><h3 style="margin:0">Bookings on ${selectedCalDate} (${dayList.length})</h3></div>
@@ -601,6 +653,7 @@ async function renderCalendar() {
   document.getElementById('prevMonthBtn').onclick = () => { calMonthDate.setMonth(calMonthDate.getMonth() - 1); renderCalendar(); };
   document.getElementById('nextMonthBtn').onclick = () => { calMonthDate.setMonth(calMonthDate.getMonth() + 1); renderCalendar(); };
 
+  // Swipe/scroll LEFT = next month, swipe/scroll RIGHT = previous month
   const swipeBox = document.getElementById('calSwipeBox');
   let touchStartX = null;
   swipeBox.addEventListener('touchstart', e => { touchStartX = e.changedTouches[0].clientX; }, { passive: true });
@@ -608,16 +661,16 @@ async function renderCalendar() {
     if (touchStartX === null) return;
     const dx = e.changedTouches[0].clientX - touchStartX;
     touchStartX = null;
-    if (dx < -45) { calMonthDate.setMonth(calMonthDate.getMonth() - 1); renderCalendar(); }
-    else if (dx > 45) { calMonthDate.setMonth(calMonthDate.getMonth() + 1); renderCalendar(); }
+    if (dx < -45) { calMonthDate.setMonth(calMonthDate.getMonth() + 1); renderCalendar(); }
+    else if (dx > 45) { calMonthDate.setMonth(calMonthDate.getMonth() - 1); renderCalendar(); }
   }, { passive: true });
 
   let wheelLock = false;
   swipeBox.addEventListener('wheel', e => {
     if (Math.abs(e.deltaX) > 30 && !wheelLock) {
       wheelLock = true;
-      if (e.deltaX < 0) calMonthDate.setMonth(calMonthDate.getMonth() - 1);
-      else calMonthDate.setMonth(calMonthDate.getMonth() + 1);
+      if (e.deltaX < 0) calMonthDate.setMonth(calMonthDate.getMonth() + 1);
+      else calMonthDate.setMonth(calMonthDate.getMonth() - 1);
       renderCalendar();
       setTimeout(() => { wheelLock = false; }, 350);
     }
@@ -642,7 +695,7 @@ async function renderCalendar() {
 
 async function renderFollowups() {
   const [followups, owner] = await Promise.all([getAll('followups'), isOwner()]);
-  const today = todayIso();
+  const today = localTodayIso();
 
   const list = followups
     .filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && String(f.scheduled_date || '') <= today)
@@ -782,7 +835,7 @@ async function renderSync() {
     const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `velvet-tress-backup-${todayIso()}.json`;
+    a.download = `velvet-tress-backup-${localTodayIso()}.json`;
     a.click();
   };
   document.getElementById('saveConnBtn').onclick = async () => {
