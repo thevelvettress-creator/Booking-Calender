@@ -30,9 +30,7 @@ html, body {
   background: var(--ivory);
   color: var(--charcoal);
 }
-body {
-  padding-bottom: 162px;
-}
+body { padding-bottom: 162px; }
 header {
   background: var(--burgundy);
   color: var(--ivory);
@@ -58,12 +56,7 @@ header {
   color: var(--ivory);
   white-space: nowrap;
 }
-main {
-  width: 100%;
-  max-width: 720px;
-  margin: 0 auto;
-  padding: 10px;
-}
+main { width: 100%; max-width: 720px; margin: 0 auto; padding: 10px; }
 .card {
   background: var(--ivory-card);
   border: 1px solid var(--border);
@@ -74,11 +67,14 @@ main {
 }
 .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 
-/* Larger Circular Dashboard Ring */
-.dashboard-card {
-  padding: 10px 4px 14px;
-  text-align: center;
+/* Continuous very slow rotation */
+@keyframes slowSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
+
+/* Larger Circular Dashboard Ring */
+.dashboard-card { padding: 10px 4px 14px; text-align: center; }
 .circle-ring {
   position: relative;
   width: min(94vw, 370px);
@@ -127,16 +123,16 @@ main {
   cursor: pointer;
   font-weight: 700;
   box-shadow: 0 4px 12px rgba(0,0,0,0.18);
-  transform: translate(-50%, -50%);
+  animation: slowSpin 48s linear infinite;
 }
 .circle-btn .count { font-size: min(6vw, 22px); line-height: 1.05; }
 .circle-btn .label { font-size: min(2.9vw, 11px); line-height: 1.15; margin-top: 2px; }
-/* 5 positions around a larger circle */
-.pos-0 { top: 14%; left: 50%; }
-.pos-1 { top: 39%; left: 85%; }
-.pos-2 { top: 80%; left: 72%; }
-.pos-3 { top: 80%; left: 28%; }
-.pos-4 { top: 39%; left: 15%; }
+/* Anchor positions + slow spin */
+.pos-0 { top: calc(14% - min(14.5vw, 54px)); left: calc(50% - min(14.5vw, 54px)); }
+.pos-1 { top: calc(39% - min(14.5vw, 54px)); left: calc(85% - min(14.5vw, 54px)); }
+.pos-2 { top: calc(80% - min(14.5vw, 54px)); left: calc(72% - min(14.5vw, 54px)); }
+.pos-3 { top: calc(80% - min(14.5vw, 54px)); left: calc(28% - min(14.5vw, 54px)); }
+.pos-4 { top: calc(39% - min(14.5vw, 54px)); left: calc(15% - min(14.5vw, 54px)); }
 
 .c-green { background: var(--green); }
 .c-red { background: var(--red); }
@@ -144,19 +140,15 @@ main {
 .c-calendar { background: var(--burgundy); }
 .c-followup { background: var(--blue); }
 
-/* Booking Card Full Highlights (no right-side pill) */
+/* Booking Card Full Highlights */
 .booking-card-Green { background: var(--green-soft); border: 2px solid var(--green); }
 .booking-card-Red { background: var(--red-soft); border: 2px solid var(--red); }
 .booking-card-Yellow { background: var(--yellow-soft); border: 2px solid var(--yellow); }
 .booking-card-Completed { background: var(--purple-soft); border: 2px solid var(--purple); }
 .booking-card-NotInterested { background: var(--grey-soft); border: 2px solid var(--grey); }
 
-/* Filter Bar Buttons with Clear Active Highlight */
-.filter-bar {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-}
+/* Filter Bar */
+.filter-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .filter-btn {
   border-radius: 8px;
   padding: 8px 4px;
@@ -169,11 +161,7 @@ main {
   opacity: 0.65;
   transition: all 0.15s ease;
 }
-.filter-btn.active {
-  opacity: 1;
-  transform: scale(1.03);
-  box-shadow: 0 2px 8px rgba(0,0,0,0.2);
-}
+.filter-btn.active { opacity: 1; transform: scale(1.03); box-shadow: 0 2px 8px rgba(0,0,0,0.2); }
 .filter-btn[data-f="ALL"] { border-color: var(--burgundy); color: var(--burgundy); }
 .filter-btn[data-f="ALL"].active { background: var(--burgundy); color: #fff; }
 .filter-btn[data-f="Green"] { border-color: var(--green); color: var(--green); }
@@ -292,13 +280,14 @@ nav.bottom-nav button.active {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0,0,0,0.65);
+  background: rgba(0,0,0,0.68);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 8px;
   z-index: 60;
 }
+#lockScreenModal { z-index: 100; }
 .modal-card {
   background: #fff;
   border: 2px solid var(--gold);
@@ -311,6 +300,25 @@ nav.bottom-nav button.active {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
+.lock-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  max-width: 420px;
+}
+.lock-logo-wrap {
+  width: min(29vw, 108px);
+  height: min(29vw, 108px);
+  border-radius: 50%;
+  border: 3px solid var(--gold);
+  overflow: hidden;
+  background: #000;
+  margin-bottom: 10px;
+}
+.lock-logo-wrap img { width: 100%; height: 100%; object-fit: contain; border-radius: 50%; }
+
 .disc-item {
   border-left: 3px solid var(--burgundy);
   background: var(--ivory);
@@ -319,45 +327,9 @@ nav.bottom-nav button.active {
   margin-bottom: 8px;
   font-size: 13px;
 }
-.photo-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-  gap: 8px;
-  margin-top: 8px;
-}
-.photo-grid img {
-  width: 100%;
-  height: 96px;
-  object-fit: cover;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-}
-.cust-photo-preview {
-  width: 110px;
-  height: 110px;
-  object-fit: cover;
-  border-radius: 10px;
-  border: 2px solid var(--gold);
-  display: block;
-  margin: 6px 0;
-}
-.cust-photo-detail {
-  width: 100%;
-  max-height: 220px;
-  object-fit: contain;
-  background: #FAF6F0;
-  border-radius: 10px;
-  border: 2px solid var(--gold);
-  display: block;
-  margin-bottom: 10px;
-}
-.warn-banner {
-  background: #FFF3CD;
-  color: #664D03;
-  border: 1px solid #FFECB5;
-  border-radius: 8px;
-  padding: 8px 12px;
-  margin-bottom: 10px;
-  font-size: 12px;
-}
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-top: 8px; }
+.photo-grid img { width: 100%; height: 96px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); }
+.cust-photo-preview { width: 110px; height: 110px; object-fit: cover; border-radius: 10px; border: 2px solid var(--gold); display: block; margin: 6px 0; }
+.cust-photo-detail { width: 100%; max-height: 220px; object-fit: contain; background: #FAF6F0; border-radius: 10px; border: 2px solid var(--gold); display: block; margin-bottom: 10px; }
+.warn-banner { background: #FFF3CD; color: #664D03; border: 1px solid #FFECB5; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; font-size: 12px; }
 .hidden { display: none !important; }

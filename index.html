@@ -41,6 +41,19 @@
     <div class="modal-card" id="newBookingModalBody"></div>
   </div>
 
+  <div id="lockScreenModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card lock-card" id="lockScreenBody">
+      <div class="lock-logo-wrap">
+        <img src="assets/vt-logo.png" alt="THE VELVET TRESS" onerror="this.style.display='none'" />
+      </div>
+      <h2 style="margin:6px 0 4px;color:var(--burgundy)">Session Timed Out</h2>
+      <p style="font-size:13px;color:var(--muted);margin:0 0 14px">
+        Left unattended for 5 minutes. Screen locked for security.
+      </p>
+      <button class="btn btn-gold" id="unlockScreenBtn" style="width:100%;padding:12px">Unlock Screen</button>
+    </div>
+  </div>
+
   <nav class="bottom-nav">
     <button data-tab="dashboard" class="active">Dashboard</button>
     <button data-tab="bookings">Bookings</button>

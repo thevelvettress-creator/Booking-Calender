@@ -1,7 +1,10 @@
 import {
-  openDB, requestPersistentStorage, putRecord, getAll, getSetting, setSetting
+  openDB, requestPersistentStorage, putRecord, getAll, getSetting, setSetting, deleteSetting
 } from './db.js';
 import { uuid, queueOperation, runSync } from './sync.js';
+
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 let syncStatus = navigator.onLine ? 'Setup Required' : 'Offline';
 let activeTab = 'dashboard';
@@ -9,14 +12,26 @@ let bookingFilter = 'ALL'; // ALL | Green | Red | Yellow | Completed | NotIntere
 let calMonthDate = new Date();
 calMonthDate.setDate(1);
 let selectedCalDate = localTodayIso();
+let idleTimerId = null;
+let isScreenLocked = false;
 
-// Always use device's current local date (YYYY-MM-DD)
 function localTodayIso() {
   const now = new Date();
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+// Format YYYY-MM-DD (or ISO) as "25 Feb 26"
+function formatDateShort(val) {
+  if (!val) return '-';
+  const m = String(val).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(val);
+  const year2 = m[1].slice(-2);
+  const monthName = MONTHS_SHORT[Number(m[2]) - 1] || m[2];
+  const day = String(Number(m[3])).padStart(2, '0');
+  return `${day} ${monthName} ${year2}`;
 }
 
 function showBanner(msg) {
@@ -46,6 +61,39 @@ async function isOwner() {
   }
 }
 
+async function triggerIdleSessionTimeout() {
+  isScreenLocked = true;
+  try {
+    if (typeof deleteSetting === 'function') {
+      await deleteSetting('owner_token');
+    } else {
+      await setSetting('owner_token', '');
+    }
+  } catch (_) {}
+  updatePill('Session Timed Out');
+  const lockModal = document.getElementById('lockScreenModal');
+  if (lockModal) lockModal.classList.remove('hidden');
+}
+
+function resetIdleTimer() {
+  if (isScreenLocked) return;
+  if (idleTimerId) clearTimeout(idleTimerId);
+  idleTimerId = setTimeout(triggerIdleSessionTimeout, IDLE_TIMEOUT_MS);
+}
+
+function initIdleWatcher() {
+  ['pointerdown', 'keydown', 'touchstart', 'scroll', 'mousemove'].forEach(ev => {
+    window.addEventListener(ev, resetIdleTimer, { passive: true });
+  });
+  document.getElementById('unlockScreenBtn').onclick = () => {
+    isScreenLocked = false;
+    document.getElementById('lockScreenModal').classList.add('hidden');
+    resetIdleTimer();
+    switchTab('sync');
+  };
+  resetIdleTimer();
+}
+
 function sortByDateAsc(list) {
   return [...list].sort((a, b) =>
     String(a.date || '').localeCompare(String(b.date || '')) ||
@@ -53,22 +101,14 @@ function sortByDateAsc(list) {
   );
 }
 
-function isCompletedBooking(b) {
-  return b.stage === 'Completed';
-}
-
-function isNotInterestedBooking(b) {
-  return b.stage === 'Not Interested';
-}
-
+function isCompletedBooking(b) { return b.stage === 'Completed'; }
+function isNotInterestedBooking(b) { return b.stage === 'Not Interested'; }
 function isConfirmedBooking(b) {
   return b.stage !== 'Completed' && b.stage !== 'Not Interested' && b.stage !== 'Cancelled' && (b.stage === 'Booked' || b.probability === 'Green');
 }
-
 function isLikelyBooking(b) {
   return b.stage !== 'Booked' && b.stage !== 'Completed' && b.stage !== 'Not Interested' && b.stage !== 'Cancelled' && b.probability === 'Red';
 }
-
 function isLessPossibleBooking(b) {
   return b.stage !== 'Booked' && b.stage !== 'Completed' && b.stage !== 'Not Interested' && b.stage !== 'Cancelled' && b.probability === 'Yellow';
 }
@@ -88,7 +128,6 @@ function calDotClass(b) {
 function formatTimeOpt(t) { return t ? t : 'Not set'; }
 function formatDurOpt(d) { return d ? `${d}m` : 'Optional'; }
 
-// Automatically shift Confirmed bookings to Completed after current local date has passed
 async function autoCompletePastConfirmed() {
   const bookings = await getAll('bookings');
   const today = localTodayIso();
@@ -307,13 +346,24 @@ async function openNewBookingModal() {
 }
 
 async function openBookingPopup(recordId) {
-  const [bookings, owner] = await Promise.all([getAll('bookings'), isOwner()]);
+  const [bookings, followups, owner] = await Promise.all([getAll('bookings'), getAll('followups'), isOwner()]);
   const b = bookings.find(item => item.record_id === recordId);
   if (!b) return;
-  const discussions = Array.isArray(b.discussions) ? [...b.discussions] : [];
-  discussions.sort((x, y) => String(x.date || '').localeCompare(String(y.date || '')));
-  const photos = Array.isArray(b.photos) ? b.photos : [];
 
+  const today = localTodayIso();
+  const discussions = Array.isArray(b.discussions) ? [...b.discussions] : [];
+  // Include linked follow-up notes up to today as conversation history
+  followups
+    .filter(f => !f.is_deleted && f.linked_booking_id === b.record_id && String(f.scheduled_date || '') <= today && f.notes)
+    .forEach(f => {
+      const exists = discussions.some(d => d.date === f.scheduled_date && d.note === f.notes);
+      if (!exists) {
+        discussions.push({ id: f.record_id, date: f.scheduled_date, time: f.scheduled_time || '', note: f.notes });
+      }
+    });
+  discussions.sort((x, y) => String(x.date || '').localeCompare(String(y.date || '')));
+
+  const photos = Array.isArray(b.photos) ? b.photos : [];
   const modal = document.getElementById('bookingModal');
   const body = document.getElementById('bookingModalBody');
   body.innerHTML = `
@@ -332,7 +382,8 @@ async function openBookingPopup(recordId) {
       <p style="font-size:13px;margin:0;line-height:1.5">
         <strong>Phone:</strong> ${b.phone || '-'}<br>
         <strong>Service:</strong> ${b.service || '-'}<br>
-        <strong>Date:</strong> ${b.date || '-'}<br>
+        <strong>Booking Date:</strong> ${formatDateShort(b.date)}<br>
+        <strong>Follow-up Date:</strong> ${b.followup_date ? formatDateShort(b.followup_date) : '-'}<br>
         <strong>Time:</strong> ${formatTimeOpt(b.start_time)} • <strong>Duration:</strong> ${formatDurOpt(b.duration_min)}<br>
         <strong>Staff:</strong> ${b.staff || 'Unassigned'}<br>
         <strong>Stage:</strong> ${b.stage || 'Booked'}<br>
@@ -341,7 +392,7 @@ async function openBookingPopup(recordId) {
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
       <a class="btn btn-sm btn-outline" href="tel:${b.phone}">Call</a>
-      <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone, `Hello ${b.customer_name}, regarding your ${b.service} appointment at THE VELVET TRESS on ${b.date}.`)}">WhatsApp</a>
+      <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone, `Hello ${b.customer_name}, regarding your ${b.service} appointment at THE VELVET TRESS on ${formatDateShort(b.date)}.`)}">WhatsApp</a>
       ${renderShiftButtons(b, owner)}
     </div>
     ${isCompletedBooking(b) ? `
@@ -356,20 +407,20 @@ async function openBookingPopup(recordId) {
     ${owner ? `
       <form id="modalFollowForm" style="border-top:1px solid var(--border);padding-top:10px;margin-top:8px">
         <strong>Add Follow-up Date & Discussion</strong>
-        <input type="date" name="followup_date" value="${b.followup_date || localTodayIso()}" required />
+        <input type="date" name="followup_date" value="${b.followup_date || today}" required />
         <textarea name="discussion" placeholder="What was discussed with the customer?" required></textarea>
         <button class="btn btn-gold btn-sm" type="submit">Save Follow-up & Discussion</button>
       </form>
     ` : ''}
     <div style="margin-top:12px">
-      <strong>Discussion History (Date-wise)</strong>
+      <strong>Conversation History Till Today (${formatDateShort(today)})</strong>
       <div style="margin-top:6px">
         ${discussions.map(d => `
           <div class="disc-item">
-            <strong>${d.date || ''} ${d.time || ''}</strong>
+            <strong>${formatDateShort(d.date)} ${d.time || ''}</strong>
             <div>${d.note || ''}</div>
           </div>
-        `).join('') || '<div style="font-size:12px;color:var(--muted)">No discussions recorded yet.</div>'}
+        `).join('') || '<div style="font-size:12px;color:var(--muted)">No conversations recorded yet.</div>'}
       </div>
     </div>
   `;
@@ -437,7 +488,7 @@ async function openBookingPopup(recordId) {
       const note = fd.get('discussion');
       const now = new Date().toISOString();
       const baseRev = Number(b.revision) || 1;
-      const nextDisc = [...discussions, { id: uuid(), date: localTodayIso(), time: new Date().toTimeString().slice(0, 5), note }];
+      const nextDisc = [...discussions, { id: uuid(), date: today, time: new Date().toTimeString().slice(0, 5), note }];
       const updatedBooking = { ...b, followup_date: fuDate, discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
       await putRecord('bookings', updatedBooking);
       await queueOperation('bookings', b.record_id, baseRev, updatedBooking);
@@ -525,22 +576,11 @@ async function renderBookings() {
 
   let filtered = active;
   let heading = 'All Bookings';
-  if (bookingFilter === 'Green') {
-    filtered = active.filter(isConfirmedBooking);
-    heading = 'Confirmed Bookings';
-  } else if (bookingFilter === 'Red') {
-    filtered = active.filter(isLikelyBooking);
-    heading = 'Likely to Confirm';
-  } else if (bookingFilter === 'Yellow') {
-    filtered = active.filter(isLessPossibleBooking);
-    heading = 'Less Possible Bookings';
-  } else if (bookingFilter === 'Completed') {
-    filtered = active.filter(isCompletedBooking);
-    heading = 'Completed Bookings';
-  } else if (bookingFilter === 'NotInterested') {
-    filtered = active.filter(isNotInterestedBooking);
-    heading = 'Not Interested';
-  }
+  if (bookingFilter === 'Green') { filtered = active.filter(isConfirmedBooking); heading = 'Confirmed Bookings'; }
+  else if (bookingFilter === 'Red') { filtered = active.filter(isLikelyBooking); heading = 'Likely to Confirm'; }
+  else if (bookingFilter === 'Yellow') { filtered = active.filter(isLessPossibleBooking); heading = 'Less Possible Bookings'; }
+  else if (bookingFilter === 'Completed') { filtered = active.filter(isCompletedBooking); heading = 'Completed Bookings'; }
+  else if (bookingFilter === 'NotInterested') { filtered = active.filter(isNotInterestedBooking); heading = 'Not Interested'; }
   const list = sortByDateAsc(filtered);
 
   const filterBar = `
@@ -565,14 +605,12 @@ async function renderBookings() {
 
   const rowsHtml = list.map(b => `
     <div class="card ${bookingCardClass(b)}" style="cursor:pointer" data-open="${b.record_id}">
-      <strong>${b.date || ''} ${b.start_time ? '• ' + b.start_time : ''} — ${b.customer_name}</strong>
+      <strong>${formatDateShort(b.date)} ${b.start_time ? '• ' + b.start_time : ''} — ${b.customer_name}</strong>
       <div style="font-size:13px;margin:4px 0">${b.booking_code || ''} • ${b.service} • ${b.staff || 'Unassigned'}</div>
       <div style="font-size:12px;opacity:0.85">Stage: ${b.stage || 'Booked'}</div>
-      ${b.customer_photo ? `<div style="font-size:11px;margin-top:4px;font-weight:600">Customer photo attached</div>` : ''}
-      ${isCompletedBooking(b) && Array.isArray(b.photos) && b.photos.length ? `<div style="font-size:11px;margin-top:2px;font-weight:600">Completed Photos: ${b.photos.length}</div>` : ''}
       <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap" onclick="event.stopPropagation()">
         <a class="btn btn-sm btn-outline" href="tel:${b.phone}">Call</a>
-        <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone, `Hello ${b.customer_name}, confirming your ${b.service} appointment at THE VELVET TRESS on ${b.date}.`)}">WhatsApp</a>
+        <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone, `Hello ${b.customer_name}, confirming your ${b.service} appointment at THE VELVET TRESS on ${formatDateShort(b.date)}.`)}">WhatsApp</a>
         ${renderShiftButtons(b, owner)}
       </div>
     </div>`).join('') || '<div class="card">No bookings in this category.</div>';
@@ -605,17 +643,21 @@ async function renderCalendar() {
 
   const year = calMonthDate.getFullYear();
   const month = calMonthDate.getMonth();
+  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
   const firstDow = new Date(year, month, 1).getDay();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const monthLabel = calMonthDate.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+  const monthLabel = `${MONTHS_SHORT[month]} ${String(year).slice(-2)}`;
+
+  // Filter active bookings strictly to the currently viewed month
+  const monthBookings = active.filter(b => String(b.date || '').startsWith(monthPrefix));
 
   let cells = '';
   ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].forEach(d => { cells += `<div class="cal-dow">${d}</div>`; });
   for (let i = 0; i < firstDow; i++) cells += `<div class="cal-day" style="opacity:0.35"></div>`;
 
   for (let day = 1; day <= daysInMonth; day++) {
-    const iso = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    const dayBookings = active.filter(b => b.date === iso);
+    const iso = `${monthPrefix}-${String(day).padStart(2, '0')}`;
+    const dayBookings = monthBookings.filter(b => b.date === iso);
     const dots = dayBookings.slice(0, 3).map(b =>
       `<div class="cal-dot ${calDotClass(b)}">${b.start_time ? b.start_time + ' ' : ''}${b.customer_name}</div>`
     ).join('');
@@ -627,7 +669,7 @@ async function renderCalendar() {
       </div>`;
   }
 
-  const dayList = sortByDateAsc(active.filter(b => b.date === selectedCalDate));
+  const dayList = sortByDateAsc(monthBookings.filter(b => b.date === selectedCalDate));
   const dayCards = dayList.map(b => `
     <div class="card ${bookingCardClass(b)}" style="cursor:pointer" data-open="${b.record_id}">
       <strong>${b.start_time ? b.start_time + ' — ' : ''}${b.customer_name}</strong>
@@ -641,19 +683,18 @@ async function renderCalendar() {
     <div class="card cal-swipe-area" id="calSwipeBox">
       <div class="cal-header">
         <button class="btn btn-sm btn-outline" id="prevMonthBtn">Prev</button>
-        <strong>${monthLabel}</strong>
+        <strong>${monthLabel} (${monthBookings.length} bookings)</strong>
         <button class="btn btn-sm btn-outline" id="nextMonthBtn">Next</button>
       </div>
       <div class="cal-hint">Swipe/scroll left for next month • Swipe/scroll right for previous month</div>
       <div class="cal-grid">${cells}</div>
     </div>
-    <div class="card"><h3 style="margin:0">Bookings on ${selectedCalDate} (${dayList.length})</h3></div>
+    <div class="card"><h3 style="margin:0">Bookings on ${formatDateShort(selectedCalDate)} (${dayList.length})</h3></div>
     ${dayCards}`;
 
   document.getElementById('prevMonthBtn').onclick = () => { calMonthDate.setMonth(calMonthDate.getMonth() - 1); renderCalendar(); };
   document.getElementById('nextMonthBtn').onclick = () => { calMonthDate.setMonth(calMonthDate.getMonth() + 1); renderCalendar(); };
 
-  // Swipe/scroll LEFT = next month, swipe/scroll RIGHT = previous month
   const swipeBox = document.getElementById('calSwipeBox');
   let touchStartX = null;
   swipeBox.addEventListener('touchstart', e => { touchStartX = e.changedTouches[0].clientX; }, { passive: true });
@@ -694,7 +735,7 @@ async function renderCalendar() {
 }
 
 async function renderFollowups() {
-  const [followups, owner] = await Promise.all([getAll('followups'), isOwner()]);
+  const [followups, bookings, owner] = await Promise.all([getAll('followups'), getAll('bookings'), isOwner()]);
   const today = localTodayIso();
 
   const list = followups
@@ -703,15 +744,18 @@ async function renderFollowups() {
 
   const cards = list.map(f => {
     const overdue = String(f.scheduled_date || '') < today;
+    const linkedBooking = bookings.find(b => b.record_id === f.linked_booking_id);
+    const openId = linkedBooking ? linkedBooking.record_id : '';
     return `
-      <div class="card">
+      <div class="card" ${openId ? `style="cursor:pointer" data-open-booking="${openId}"` : ''}>
         <div style="display:flex;justify-content:space-between;align-items:center">
           <strong>${f.customer_name}</strong>
           <span class="badge ${overdue ? 'prob-Red' : 'prob-Yellow'}">${overdue ? 'Past Due' : 'Today'}</span>
         </div>
-        <div style="font-size:13px;margin:4px 0">Date: ${f.scheduled_date || '-'} • Phone: ${f.phone || '-'}</div>
+        <div style="font-size:13px;margin:4px 0">Follow-up: ${formatDateShort(f.scheduled_date)} • Phone: ${f.phone || '-'}</div>
+        ${linkedBooking ? `<div style="font-size:12px;color:var(--muted)">Booking Date: ${formatDateShort(linkedBooking.date)} • ${linkedBooking.service || ''}</div>` : ''}
         <div style="font-size:13px;color:var(--muted)">${f.notes || ''}</div>
-        <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
+        <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap" onclick="event.stopPropagation()">
           <a class="btn btn-sm btn-outline" href="tel:${f.phone}">Call</a>
           <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(f.phone, `Hello ${f.customer_name}, following up from THE VELVET TRESS, Rewari.`)}">WhatsApp</a>
           ${owner ? `
@@ -720,7 +764,7 @@ async function renderFollowups() {
             <button class="btn btn-sm btn-outline" data-fu-next="${f.record_id}">Assign Next Follow-up</button>
           ` : ''}
         </div>
-        <div class="hidden" id="nextBox-${f.record_id}" style="margin-top:8px">
+        <div class="hidden" id="nextBox-${f.record_id}" style="margin-top:8px" onclick="event.stopPropagation()">
           <input type="date" id="nextDate-${f.record_id}" value="${today}" />
           <input type="text" id="nextNote-${f.record_id}" placeholder="Discussion note for next follow-up" />
           <button class="btn btn-sm btn-gold" data-fu-save="${f.record_id}">Save Next Follow-up</button>
@@ -731,6 +775,10 @@ async function renderFollowups() {
   document.getElementById('view-followups').innerHTML = `
     <div class="card"><h3 style="margin:0">Today's & Past Unfollowed Follow-ups (${list.length})</h3></div>
     ${cards}`;
+
+  document.querySelectorAll('#view-followups [data-open-booking]').forEach(card => {
+    card.onclick = () => openBookingPopup(card.dataset.openBooking);
+  });
 
   document.querySelectorAll('[data-fu-status]').forEach(btn => {
     btn.onclick = async () => {
@@ -805,7 +853,7 @@ async function renderSync() {
   document.getElementById('view-sync').innerHTML = `
     <div class="card">
       <h3 style="margin-top:0">Synchronisation Status</h3>
-      <p><strong>Status:</strong> ${syncStatus}<br><strong>Last Sync:</strong> ${lastSync}<br><strong>Pending Operations:</strong> ${queue.length}</p>
+      <p><strong>Status:</strong> ${syncStatus}<br><strong>Last Sync:</strong> ${lastSync === 'Never' ? 'Never' : formatDateShort(lastSync)}<br><strong>Pending Operations:</strong> ${queue.length}</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-gold" id="syncNowBtn">Sync Now</button>
         <button class="btn btn-outline" id="exportBtn">Export JSON Backup</button>
@@ -867,6 +915,11 @@ async function renderSync() {
 function switchTab(tab) {
   activeTab = tab;
   if (tab !== 'bookings') bookingFilter = 'ALL';
+  if (tab === 'calendar') {
+    const now = new Date();
+    calMonthDate = new Date(now.getFullYear(), now.getMonth(), 1);
+    selectedCalDate = localTodayIso();
+  }
   document.querySelectorAll('main section').forEach(s => s.classList.add('hidden'));
   const target = document.getElementById('view-' + activeTab);
   if (target) target.classList.remove('hidden');
@@ -897,6 +950,7 @@ window.addEventListener('offline', () => updatePill('Offline'));
     const storage = await requestPersistentStorage();
     if (!storage.persisted) showBanner('Note: Persistent storage not granted. Install via Share -> Add to Home Screen.');
   } catch (_) {}
+  initIdleWatcher();
   await autoCompletePastConfirmed();
   switchTab('dashboard');
   runSync(updatePill);
