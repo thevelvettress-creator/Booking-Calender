@@ -533,7 +533,7 @@ async function renderDashboard() {
     <div class="card dashboard-card">
       <div class="circle-ring">
         <button class="circle-center-logo" id="cLogoCompleted" title="View Completed Bookings">
-          <img src="assets/vt-logo.png" alt="THE VELVET TRESS" onerror="this.alt='VT'" />
+          <img src="vt-logo.png" alt="THE VELVET TRESS" onerror="this.alt='VT'" />
         </button>
         <button class="circle-btn c-green pos-0" id="cConfirm">
           <span class="count">${confirmedCount}</span>
@@ -558,8 +558,9 @@ async function renderDashboard() {
       </div>
       <div class="dashboard-brand-footer">
         <button class="brand-spin-logo" id="cBottomBrandLogo" title="View Completed Bookings">
-          <img src="assets/vt-logo.png" alt="THE VELVET TRESS" onerror="this.alt='VT'" />
+          <img src="vt-logo.png" alt="THE VELVET TRESS" onerror="this.alt='VT'" />
         </button>
+        <span class="brand-footer-caption">THE VELVET TRESS</span>
       </div>
     </div>
   `;
@@ -741,7 +742,6 @@ async function renderFollowups() {
   const [followups, bookings, owner] = await Promise.all([getAll('followups'), getAll('bookings'), isOwner()]);
   const today = localTodayIso();
 
-  // Only show follow-ups scheduled strictly for today (rescheduled/future dates are excluded)
   const list = followups
     .filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && String(f.scheduled_date || '') === today)
     .sort((a, b) => String(a.scheduled_date || '').localeCompare(String(b.scheduled_date || '')));
