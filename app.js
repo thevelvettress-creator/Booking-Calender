@@ -527,7 +527,7 @@ async function renderDashboard() {
   const confirmedCount = active.filter(isConfirmedBooking).length;
   const likelyCount = active.filter(isLikelyBooking).length;
   const lessCount = active.filter(isLessPossibleBooking).length;
-  const dueFollowCount = followups.filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && String(f.scheduled_date || '') <= today).length;
+  const dueFollowCount = followups.filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && String(f.scheduled_date || '') === today).length;
 
   document.getElementById('view-dashboard').innerHTML = `
     <div class="card dashboard-card">
@@ -556,10 +556,16 @@ async function renderDashboard() {
           <span class="label">Today's Follow-up</span>
         </button>
       </div>
+      <div class="dashboard-brand-footer">
+        <button class="brand-spin-logo" id="cBottomBrandLogo" title="View Completed Bookings">
+          <img src="assets/vt-logo.png" alt="THE VELVET TRESS" onerror="this.alt='VT'" />
+        </button>
+      </div>
     </div>
   `;
 
   document.getElementById('cLogoCompleted').onclick = () => { bookingFilter = 'Completed'; switchTab('bookings'); };
+  document.getElementById('cBottomBrandLogo').onclick = () => { bookingFilter = 'Completed'; switchTab('bookings'); };
   document.getElementById('cConfirm').onclick = () => { bookingFilter = 'Green'; switchTab('bookings'); };
   document.getElementById('cLikely').onclick = () => { bookingFilter = 'Red'; switchTab('bookings'); };
   document.getElementById('cLess').onclick = () => { bookingFilter = 'Yellow'; switchTab('bookings'); };
@@ -735,19 +741,19 @@ async function renderFollowups() {
   const [followups, bookings, owner] = await Promise.all([getAll('followups'), getAll('bookings'), isOwner()]);
   const today = localTodayIso();
 
+  // Only show follow-ups scheduled strictly for today (rescheduled/future dates are excluded)
   const list = followups
-    .filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && String(f.scheduled_date || '') <= today)
+    .filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && String(f.scheduled_date || '') === today)
     .sort((a, b) => String(a.scheduled_date || '').localeCompare(String(b.scheduled_date || '')));
 
   const cards = list.map(f => {
-    const overdue = String(f.scheduled_date || '') < today;
     const linkedBooking = bookings.find(b => b.record_id === f.linked_booking_id);
     const openId = linkedBooking ? linkedBooking.record_id : '';
     return `
       <div class="card" ${openId ? `style="cursor:pointer" data-open-booking="${openId}"` : ''}>
         <div style="display:flex;justify-content:space-between;align-items:center">
           <strong>${f.customer_name}</strong>
-          <span class="badge ${overdue ? 'prob-Red' : 'prob-Yellow'}">${overdue ? 'Past Due' : 'Today'}</span>
+          <span class="badge prob-Yellow">Today</span>
         </div>
         <div style="font-size:13px;margin:4px 0">Follow-up: ${formatDateShort(f.scheduled_date)} • Phone: ${f.phone || '-'}</div>
         ${linkedBooking ? `<div style="font-size:12px;color:var(--muted)">Booking Date: ${formatDateShort(linkedBooking.date)} • ${linkedBooking.service || ''}</div>` : ''}
@@ -767,10 +773,10 @@ async function renderFollowups() {
           <button class="btn btn-sm btn-gold" data-fu-save="${f.record_id}">Save Next Follow-up</button>
         </div>
       </div>`;
-  }).join('') || '<div class="card">No pending today or past-due follow-ups.</div>';
+  }).join('') || '<div class="card">No follow-ups scheduled for today.</div>';
 
   document.getElementById('view-followups').innerHTML = `
-    <div class="card"><h3 style="margin:0">Today's & Past Unfollowed Follow-ups (${list.length})</h3></div>
+    <div class="card"><h3 style="margin:0">Today's Follow-ups (${list.length})</h3></div>
     ${cards}`;
 
   document.querySelectorAll('#view-followups [data-open-booking]').forEach(card => {

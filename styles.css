@@ -67,7 +67,7 @@ main { width: 100%; max-width: 720px; margin: 0 auto; padding: 10px; }
 }
 .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 
-/* Continuous very slow rotation */
+/* Continuous rotation (doubled speed: 24s linear infinite) */
 @keyframes slowSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
@@ -123,16 +123,47 @@ main { width: 100%; max-width: 720px; margin: 0 auto; padding: 10px; }
   cursor: pointer;
   font-weight: 700;
   box-shadow: 0 4px 12px rgba(0,0,0,0.18);
-  animation: slowSpin 48s linear infinite;
+  animation: slowSpin 24s linear infinite;
 }
 .circle-btn .count { font-size: min(6vw, 22px); line-height: 1.05; }
 .circle-btn .label { font-size: min(2.9vw, 11px); line-height: 1.15; margin-top: 2px; }
-/* Anchor positions + slow spin */
+/* Anchor positions + spin */
 .pos-0 { top: calc(14% - min(14.5vw, 54px)); left: calc(50% - min(14.5vw, 54px)); }
 .pos-1 { top: calc(39% - min(14.5vw, 54px)); left: calc(85% - min(14.5vw, 54px)); }
 .pos-2 { top: calc(80% - min(14.5vw, 54px)); left: calc(72% - min(14.5vw, 54px)); }
 .pos-3 { top: calc(80% - min(14.5vw, 54px)); left: calc(28% - min(14.5vw, 54px)); }
 .pos-4 { top: calc(39% - min(14.5vw, 54px)); left: calc(15% - min(14.5vw, 54px)); }
+
+/* Brand logo below circular ring, rotating at same doubled speed */
+.dashboard-brand-footer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin-top: 10px;
+}
+.brand-spin-logo {
+  width: min(29vw, 108px);
+  height: min(29vw, 108px);
+  border-radius: 50%;
+  border: 3px solid var(--gold);
+  background: #000;
+  padding: 0;
+  overflow: hidden;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.22);
+  animation: slowSpin 24s linear infinite;
+}
+.brand-spin-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  display: block;
+  border-radius: 50%;
+}
 
 .c-green { background: var(--green); }
 .c-red { background: var(--red); }
