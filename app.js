@@ -1,5 +1,5 @@
 import {
-  openDB, requestPersistentStorage, putRecord, getAll, getSetting, setSetting, deleteSetting
+  openDB, requestPersistentStorage, putRecord, getAll, getSetting, setSetting
 } from './db.js';
 import { uuid, queueOperation, runSync } from './sync.js';
 
@@ -23,7 +23,6 @@ function localTodayIso() {
   return `${y}-${m}-${d}`;
 }
 
-// Format YYYY-MM-DD (or ISO) as "25 Feb 26"
 function formatDateShort(val) {
   if (!val) return '-';
   const m = String(val).match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -64,11 +63,7 @@ async function isOwner() {
 async function triggerIdleSessionTimeout() {
   isScreenLocked = true;
   try {
-    if (typeof deleteSetting === 'function') {
-      await deleteSetting('owner_token');
-    } else {
-      await setSetting('owner_token', '');
-    }
+    await setSetting('owner_token', '');
   } catch (_) {}
   updatePill('Session Timed Out');
   const lockModal = document.getElementById('lockScreenModal');
@@ -85,12 +80,16 @@ function initIdleWatcher() {
   ['pointerdown', 'keydown', 'touchstart', 'scroll', 'mousemove'].forEach(ev => {
     window.addEventListener(ev, resetIdleTimer, { passive: true });
   });
-  document.getElementById('unlockScreenBtn').onclick = () => {
-    isScreenLocked = false;
-    document.getElementById('lockScreenModal').classList.add('hidden');
-    resetIdleTimer();
-    switchTab('sync');
-  };
+  const unlockBtn = document.getElementById('unlockScreenBtn');
+  if (unlockBtn) {
+    unlockBtn.onclick = () => {
+      isScreenLocked = false;
+      const lockModal = document.getElementById('lockScreenModal');
+      if (lockModal) lockModal.classList.add('hidden');
+      resetIdleTimer();
+      switchTab('sync');
+    };
+  }
   resetIdleTimer();
 }
 
@@ -352,7 +351,6 @@ async function openBookingPopup(recordId) {
 
   const today = localTodayIso();
   const discussions = Array.isArray(b.discussions) ? [...b.discussions] : [];
-  // Include linked follow-up notes up to today as conversation history
   followups
     .filter(f => !f.is_deleted && f.linked_booking_id === b.record_id && String(f.scheduled_date || '') <= today && f.notes)
     .forEach(f => {
@@ -648,7 +646,6 @@ async function renderCalendar() {
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const monthLabel = `${MONTHS_SHORT[month]} ${String(year).slice(-2)}`;
 
-  // Filter active bookings strictly to the currently viewed month
   const monthBookings = active.filter(b => String(b.date || '').startsWith(monthPrefix));
 
   let cells = '';
