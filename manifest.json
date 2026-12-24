@@ -1,14 +1,20 @@
 {
   "name": "THE VELVET TRESS",
   "short_name": "Velvet Tress",
-  "description": "Booking & Follow-up Management PWA for THE VELVET TRESS, Rewari",
-  "start_url": "./index.html",
+  "start_url": "./",
   "display": "standalone",
-  "background_color": "#FAF6F0",
-  "theme_color": "#5D1A2B",
-  "orientation": "portrait-primary",
+  "background_color": "#faf8f5",
+  "theme_color": "#1a1a1a",
   "icons": [
-    { "src": "assets/vt-logo.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "assets/vt-logo.png", "sizes": "512x512", "type": "image/png" }
+    {
+      "src": "./vt-logo.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "./vt-logo.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
   ]
 }

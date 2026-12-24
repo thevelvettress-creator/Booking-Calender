@@ -1,0 +1,26 @@
+/* === 1. Central logo rotates anticlockwise at the exact same speed as circular tabs === */
+@keyframes vtSpinAnticlockwise {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+/* Adjust 28s to match the exact animation-duration of your circular tabs ring */
+.central-logo,
+.hub-logo img,
+.wheel-center-logo {
+  animation: vtSpinAnticlockwise 28s linear infinite;
+}
+
+/* === 3. Shift bottom tabs one step up & remove gap left by removed middle logo === */
+.bottom-nav,
+nav.bottom-tabs {
+  bottom: 16px;
+}
+
+body {
+  padding-bottom: 120px;
+}
