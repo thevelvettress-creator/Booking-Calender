@@ -25,7 +25,7 @@ function localTodayIso() {
 }
 
 function formatDateShort(val) {
-  if (!val) return '-';
+  if (!val) return 'No date';
   const m = String(val).match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return String(val);
   const year2 = m[1].slice(-2);
@@ -134,7 +134,7 @@ async function autoCompletePastConfirmed() {
   const now = new Date().toISOString();
   let changed = false;
   for (const b of bookings) {
-    if (!b.is_deleted && isConfirmedBooking(b) && b.date && String(b.date) < today) {
+    if (!b.is_deleted && b.service !== 'Membership' && isConfirmedBooking(b) && b.date && String(b.date) < today) {
       const baseRev = Number(b.revision) || 1;
       const discussions = Array.isArray(b.discussions) ? [...b.discussions] : [];
       discussions.push({
@@ -222,6 +222,8 @@ function renderShiftButtons(b, owner) {
     btns.push(`<button class="btn btn-sm btn-grey" data-shift="${b.record_id}|Not Interested||Not Interested">→ Not Interested</button>`);
   } else if (isConfirmedBooking(b)) {
     btns.push(`<button class="btn btn-sm" style="background:var(--purple)" data-shift="${b.record_id}|Completed|Green|Completed">→ Completed</button>`);
+  } else if (b.service === 'Membership' && !isCompletedBooking(b)) {
+    btns.push(`<button class="btn btn-sm" style="background:var(--purple)" data-shift="${b.record_id}|Completed|Green|Completed">→ Completed</button>`);
   }
   btns.push(`<button class="btn btn-sm btn-danger" data-del="${b.record_id}">Delete</button>`);
   return btns.join('');
@@ -248,12 +250,18 @@ async function openNewBookingModal() {
       <input id="newBookingPhotoInput" type="file" accept="image/*" />
       <img id="newBookingPhotoPreview" class="cust-photo-preview hidden" alt="Customer preview" />
       <label style="font-size:12px;color:var(--muted)">Service *</label>
-      <select name="service" required>
+      <select name="service" id="newBookingServiceSelect" required>
         <option value="Bridal booking">Bridal booking</option>
         <option value="Party makeup">Party makeup</option>
+        <option value="Membership">Membership</option>
+        <option value="Others">Others</option>
       </select>
-      <label style="font-size:12px;color:var(--muted)">Date *</label>
-      <input name="date" type="date" value="${selectedCalDate || localTodayIso()}" required />
+      <div id="newBookingDateWrap">
+        <label style="font-size:12px;color:var(--muted)">Date *</label>
+        <input name="date" id="newBookingDateInput" type="date" value="${selectedCalDate || localTodayIso()}" required />
+      </div>
+      <label style="font-size:12px;color:var(--muted)">Follow-up Date *</label>
+      <input name="followup_date" id="newBookingFollowupInput" type="date" value="${localTodayIso()}" required />
       <div class="grid-2">
         <div>
           <label style="font-size:12px;color:var(--muted)">Time (Optional)</label>
@@ -306,13 +314,39 @@ async function openNewBookingModal() {
     reader.readAsDataURL(file);
   };
 
+  const serviceSelect = document.getElementById('newBookingServiceSelect');
+  const dateWrap = document.getElementById('newBookingDateWrap');
+  const dateInput = document.getElementById('newBookingDateInput');
+  const syncServiceDateField = () => {
+    const isMembership = serviceSelect.value === 'Membership';
+    if (isMembership) {
+      dateWrap.classList.add('hidden');
+      dateInput.required = false;
+      dateInput.value = '';
+    } else {
+      dateWrap.classList.remove('hidden');
+      dateInput.required = true;
+      if (!dateInput.value) dateInput.value = selectedCalDate || localTodayIso();
+    }
+  };
+  serviceSelect.onchange = syncServiceDateField;
+  syncServiceDateField();
+
   document.getElementById('newBookingForm').onsubmit = async e => {
     e.preventDefault();
     const fd = new FormData(e.target);
+    const serviceVal = fd.get('service');
+    const isMembership = serviceVal === 'Membership';
+    const followupDate = String(fd.get('followup_date') || '').trim();
+    if (!followupDate) {
+      alert('Follow-up date is mandatory for all bookings.');
+      return;
+    }
     const id = uuid();
     const code = 'VT-BK-' + String(bookings.length + 1).padStart(5, '0');
     const now = new Date().toISOString();
     const durVal = fd.get('duration_min');
+    const bookingDate = isMembership ? '' : (fd.get('date') || '');
     const record = {
       record_id: id,
       booking_code: code,
@@ -320,8 +354,9 @@ async function openNewBookingModal() {
       customer_name: fd.get('customer_name'),
       phone: fd.get('phone'),
       customer_photo: uploadedCustomerPhoto || '',
-      service: fd.get('service'),
-      date: fd.get('date'),
+      service: serviceVal,
+      date: bookingDate,
+      followup_date: followupDate,
       start_time: fd.get('start_time') || '',
       duration_min: durVal ? Number(durVal) : '',
       staff: fd.get('staff') || '',
@@ -337,6 +372,26 @@ async function openNewBookingModal() {
     };
     await putRecord('bookings', record);
     await queueOperation('bookings', id, 0, record);
+
+    const fuId = uuid();
+    const fuRecord = {
+      record_id: fuId,
+      revision: 1,
+      customer_name: record.customer_name,
+      phone: record.phone,
+      scheduled_date: followupDate,
+      scheduled_time: record.start_time || '11:00',
+      staff: record.staff || '',
+      status: 'Pending',
+      linked_booking_id: id,
+      notes: record.notes || `${serviceVal} follow-up`,
+      created_at: now,
+      updated_at: now,
+      is_deleted: false
+    };
+    await putRecord('followups', fuRecord);
+    await queueOperation('followups', fuId, 0, fuRecord);
+
     modal.classList.add('hidden');
     updatePill('Pending Sync');
     await runSync(updatePill);
@@ -406,7 +461,7 @@ async function openBookingPopup(recordId) {
     ${owner ? `
       <form id="modalFollowForm" style="border-top:1px solid var(--border);padding-top:10px;margin-top:8px">
         <strong>Add Follow-up Date & Discussion</strong>
-        <input type="date" name="followup_date" value="${b.followup_date || today}" required />
+        <input type="date" name="followup_date" value="${b.followup_date || today}" ${['Booked', 'Not Interested'].includes(b.stage) ? '' : 'required'} />
         <textarea name="discussion" placeholder="What was discussed with the customer?" required></textarea>
         <button class="btn btn-gold btn-sm" type="submit">Save Follow-up & Discussion</button>
       </form>
@@ -483,33 +538,40 @@ async function openBookingPopup(recordId) {
     fuForm.onsubmit = async e => {
       e.preventDefault();
       const fd = new FormData(fuForm);
-      const fuDate = fd.get('followup_date');
+      const fuDate = String(fd.get('followup_date') || '').trim();
+      const exemptFromFuDate = ['Booked', 'Not Interested'].includes(b.stage);
+      if (!fuDate && !exemptFromFuDate) {
+        alert('Follow-up date is mandatory unless the booking is Booked or Not Interested.');
+        return;
+      }
       const note = fd.get('discussion');
       const now = new Date().toISOString();
       const baseRev = Number(b.revision) || 1;
       const nextDisc = [...discussions, { id: uuid(), date: today, time: new Date().toTimeString().slice(0, 5), note }];
-      const updatedBooking = { ...b, followup_date: fuDate, discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
+      const updatedBooking = { ...b, followup_date: fuDate || b.followup_date || '', discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
       await putRecord('bookings', updatedBooking);
       await queueOperation('bookings', b.record_id, baseRev, updatedBooking);
 
-      const fuId = uuid();
-      const fuRecord = {
-        record_id: fuId,
-        revision: 1,
-        customer_name: b.customer_name,
-        phone: b.phone,
-        scheduled_date: fuDate,
-        scheduled_time: '11:00',
-        staff: b.staff || '',
-        status: 'Pending',
-        linked_booking_id: b.record_id,
-        notes: note,
-        created_at: now,
-        updated_at: now,
-        is_deleted: false
-      };
-      await putRecord('followups', fuRecord);
-      await queueOperation('followups', fuId, 0, fuRecord);
+      if (fuDate) {
+        const fuId = uuid();
+        const fuRecord = {
+          record_id: fuId,
+          revision: 1,
+          customer_name: b.customer_name,
+          phone: b.phone,
+          scheduled_date: fuDate,
+          scheduled_time: '11:00',
+          staff: b.staff || '',
+          status: 'Pending',
+          linked_booking_id: b.record_id,
+          notes: note,
+          created_at: now,
+          updated_at: now,
+          is_deleted: false
+        };
+        await putRecord('followups', fuRecord);
+        await queueOperation('followups', fuId, 0, fuRecord);
+      }
 
       updatePill('Pending Sync');
       await runSync(updatePill);
