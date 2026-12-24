@@ -882,9 +882,11 @@ async function renderSync() {
     <div class="card">
       <h3 style="margin-top:0">Synchronisation Status</h3>
       <p><strong>Status:</strong> ${syncStatus}<br><strong>Last Sync:</strong> ${lastSync === 'Never' ? 'Never' : formatDateShort(lastSync)}<br><strong>Pending Operations:</strong> ${queue.length}</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <button class="btn btn-gold" id="syncNowBtn">Sync Now</button>
         <button class="btn btn-outline" id="exportBtn">Export JSON Backup</button>
+        <button class="btn btn-outline" id="importBtn">Import JSON Backup</button>
+        <input type="file" id="importFileInput" accept=".json,application/json" style="display:none" />
       </div>
     </div>
     <div class="card">
@@ -913,6 +915,37 @@ async function renderSync() {
     a.href = URL.createObjectURL(blob);
     a.download = `velvet-tress-backup-${localTodayIso()}.json`;
     a.click();
+  };
+  document.getElementById('importBtn').onclick = () => {
+    const fileInput = document.getElementById('importFileInput');
+    if (fileInput) {
+      fileInput.value = '';
+      fileInput.click();
+    }
+  };
+  document.getElementById('importFileInput').onchange = async e => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const snapshot = JSON.parse(text);
+      const stores = ['customers', 'bookings', 'followups', 'communications', 'staff'];
+      let importedCount = 0;
+      for (const store of stores) {
+        const rows = snapshot[store];
+        if (!Array.isArray(rows)) continue;
+        for (const row of rows) {
+          if (!row || !row.record_id) continue;
+          await putRecord(store, row);
+          importedCount++;
+        }
+      }
+      alert(`Backup imported successfully (${importedCount} records restored).`);
+      renderSync();
+      renderActive();
+    } catch (err) {
+      alert('Failed to import JSON backup: ' + err.message);
+    }
   };
   document.getElementById('saveConnBtn').onclick = async () => {
     await setSetting('apps_script_url', document.getElementById('apiUrlInput').value.trim());
