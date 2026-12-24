@@ -1,960 +1,164 @@
-import {
-  openDB, requestPersistentStorage, putRecord, getAll, getSetting, setSetting
-} from './db.js';
-import { uuid, queueOperation, runSync } from './sync.js';
+let activeTab = 'hub';
 
-const IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
-const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-let syncStatus = navigator.onLine ? 'Setup Required' : 'Offline';
-let activeTab = 'dashboard';
-let bookingFilter = 'ALL'; // ALL | Green | Red | Yellow | Completed | NotInterested
-let calMonthDate = new Date();
-calMonthDate.setDate(1);
-let selectedCalDate = localTodayIso();
-let idleTimerId = null;
-let isScreenLocked = false;
-
-function localTodayIso() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+function updateBadge(text) {
+  const badge = document.getElementById('sync-status-badge');
+  if (badge) badge.textContent = text;
 }
 
-function formatDateShort(val) {
-  if (!val) return '-';
-  const m = String(val).match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return String(val);
-  const year2 = m[1].slice(-2);
-  const monthName = MONTHS_SHORT[Number(m[2]) - 1] || m[2];
-  const day = String(Number(m[3])).padStart(2, '0');
-  return `${day} ${monthName} ${year2}`;
-}
+function attachImportJsonHandler() {
+  const importBtn = document.getElementById('btn-import-json');
+  const importInput = document.getElementById('input-import-json');
+  if (!importBtn || !importInput || importBtn.dataset.bound === '1') return;
 
-function showBanner(msg) {
-  const w = document.getElementById('storageWarn');
-  if (!w) return;
-  w.classList.remove('hidden');
-  w.textContent = msg;
-}
+  importBtn.dataset.bound = '1';
+  importBtn.addEventListener('click', () => importInput.click());
 
-function updatePill(status) {
-  syncStatus = status;
-  const pill = document.getElementById('syncPill');
-  if (pill) pill.textContent = status;
-}
+  importInput.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
 
-function waLink(phone, text) {
-  const digits = String(phone || '').replace(/\D/g, '');
-  const intl = digits.length === 10 ? '91' + digits : digits;
-  return `https://wa.me/${intl}?text=${encodeURIComponent(text)}`;
-}
+    try {
+      const text = await file.text();
+      const backup = JSON.parse(text);
+      const data = backup.data || backup;
 
-async function isOwner() {
-  try {
-    return Boolean(await getSetting('owner_token', ''));
-  } catch (_) {
-    return false;
-  }
-}
+      const tables = ['customers', 'bookings', 'followups', 'communications', 'staff'];
+      let importedCount = 0;
 
-async function triggerIdleSessionTimeout() {
-  isScreenLocked = true;
-  try {
-    await setSetting('owner_token', '');
-  } catch (_) {}
-  updatePill('Session Timed Out');
-  const lockModal = document.getElementById('lockScreenModal');
-  if (lockModal) lockModal.classList.remove('hidden');
-}
+      for (const table of tables) {
+        const rows = Array.isArray(data[table]) ? data[table] : [];
+        for (const record of rows) {
+          if (!record || !record.id) continue;
+          await db.put(table, record);
+          await db.enqueueSync({ table, action: 'upsert', record });
+          importedCount++;
+        }
+      }
 
-function resetIdleTimer() {
-  if (isScreenLocked) return;
-  if (idleTimerId) clearTimeout(idleTimerId);
-  idleTimerId = setTimeout(triggerIdleSessionTimeout, IDLE_TIMEOUT_MS);
-}
-
-function initIdleWatcher() {
-  ['pointerdown', 'keydown', 'touchstart', 'scroll', 'mousemove'].forEach(ev => {
-    window.addEventListener(ev, resetIdleTimer, { passive: true });
-  });
-  const unlockBtn = document.getElementById('unlockScreenBtn');
-  if (unlockBtn) {
-    unlockBtn.onclick = () => {
-      isScreenLocked = false;
-      const lockModal = document.getElementById('lockScreenModal');
-      if (lockModal) lockModal.classList.add('hidden');
-      resetIdleTimer();
-      switchTab('sync');
-    };
-  }
-  resetIdleTimer();
-}
-
-function sortByDateAsc(list) {
-  return [...list].sort((a, b) =>
-    String(a.date || '').localeCompare(String(b.date || '')) ||
-    String(a.start_time || '').localeCompare(String(b.start_time || ''))
-  );
-}
-
-function isCompletedBooking(b) { return b.stage === 'Completed'; }
-function isNotInterestedBooking(b) { return b.stage === 'Not Interested'; }
-function isConfirmedBooking(b) {
-  return b.stage !== 'Completed' && b.stage !== 'Not Interested' && b.stage !== 'Cancelled' && (b.stage === 'Booked' || b.probability === 'Green');
-}
-function isLikelyBooking(b) {
-  return b.stage !== 'Booked' && b.stage !== 'Completed' && b.stage !== 'Not Interested' && b.stage !== 'Cancelled' && b.probability === 'Red';
-}
-function isLessPossibleBooking(b) {
-  return b.stage !== 'Booked' && b.stage !== 'Completed' && b.stage !== 'Not Interested' && b.stage !== 'Cancelled' && b.probability === 'Yellow';
-}
-
-function bookingCardClass(b) {
-  if (isCompletedBooking(b)) return 'booking-card-Completed';
-  if (isNotInterestedBooking(b)) return 'booking-card-NotInterested';
-  return `booking-card-${b.probability || 'Green'}`;
-}
-
-function calDotClass(b) {
-  if (isCompletedBooking(b)) return 'prob-Completed';
-  if (isNotInterestedBooking(b)) return 'prob-NotInterested';
-  return `prob-${b.probability || 'Green'}`;
-}
-
-function formatTimeOpt(t) { return t ? t : 'Not set'; }
-function formatDurOpt(d) { return d ? `${d}m` : 'Optional'; }
-
-async function autoCompletePastConfirmed() {
-  const bookings = await getAll('bookings');
-  const today = localTodayIso();
-  const now = new Date().toISOString();
-  let changed = false;
-  for (const b of bookings) {
-    if (!b.is_deleted && isConfirmedBooking(b) && b.date && String(b.date) < today) {
-      const baseRev = Number(b.revision) || 1;
-      const discussions = Array.isArray(b.discussions) ? [...b.discussions] : [];
-      discussions.push({
-        id: uuid(),
-        date: today,
-        time: new Date().toTimeString().slice(0, 5),
-        note: 'Automatically shifted to Completed after booking date'
-      });
-      const updated = {
-        ...b,
-        stage: 'Completed',
-        discussions,
-        revision: baseRev + 1,
-        updated_at: now,
-        source: 'PWA'
-      };
-      await putRecord('bookings', updated);
-      await queueOperation('bookings', b.record_id, baseRev, updated);
-      changed = true;
+      alert(`Imported ${importedCount} records from backup. Tap "Sync Now" to push them to Google Sheets.`);
+      await render();
+    } catch (err) {
+      alert('Failed to import JSON backup: ' + (err.message || err));
+    } finally {
+      importInput.value = '';
     }
-  }
-  if (changed) {
-    updatePill('Pending Sync');
-    runSync(updatePill);
-  }
-}
-
-async function updateBookingShift(recordId, nextStage, nextProb, label) {
-  const ok = window.confirm(`Are you sure you want to change status to "${label || nextStage}"?`);
-  if (!ok) return;
-
-  const bookings = await getAll('bookings');
-  const existing = bookings.find(b => b.record_id === recordId);
-  if (!existing) return;
-  const now = new Date().toISOString();
-  const baseRev = Number(existing.revision) || 1;
-  const discussions = Array.isArray(existing.discussions) ? [...existing.discussions] : [];
-  discussions.push({
-    id: uuid(),
-    date: localTodayIso(),
-    time: new Date().toTimeString().slice(0, 5),
-    note: `Shifted status to ${nextStage}${nextProb ? ' (' + nextProb + ')' : ''}`
   });
-  const updated = {
-    ...existing,
-    stage: nextStage,
-    probability: nextProb || existing.probability,
-    discussions,
-    revision: baseRev + 1,
-    updated_at: now,
-    source: 'PWA'
-  };
-  await putRecord('bookings', updated);
-  await queueOperation('bookings', recordId, baseRev, updated);
-  updatePill('Pending Sync');
-  await runSync(updatePill);
-  renderActive();
 }
 
-async function deleteBooking(recordId) {
-  const ok = window.confirm('Are you sure you want to delete this booking?');
-  if (!ok) return;
-  const bookings = await getAll('bookings');
-  const existing = bookings.find(b => b.record_id === recordId);
-  if (!existing) return;
-  const now = new Date().toISOString();
-  const baseRev = Number(existing.revision) || 1;
-  const updated = { ...existing, is_deleted: true, revision: baseRev + 1, updated_at: now, source: 'PWA' };
-  await putRecord('bookings', updated);
-  await queueOperation('bookings', recordId, baseRev, updated);
-  updatePill('Pending Sync');
-  await runSync(updatePill);
-  renderActive();
-}
-
-function renderShiftButtons(b, owner) {
-  if (!owner) return '';
-  const btns = [];
-  if (isLessPossibleBooking(b)) {
-    btns.push(`<button class="btn btn-sm prob-Red" data-shift="${b.record_id}|New Enquiry|Red|Likely to Confirm">→ Likely</button>`);
-    btns.push(`<button class="btn btn-sm prob-Green" data-shift="${b.record_id}|Booked|Green|Confirmed">→ Confirm</button>`);
-    btns.push(`<button class="btn btn-sm btn-grey" data-shift="${b.record_id}|Not Interested||Not Interested">→ Not Interested</button>`);
-  } else if (isLikelyBooking(b)) {
-    btns.push(`<button class="btn btn-sm prob-Green" data-shift="${b.record_id}|Booked|Green|Confirmed">→ Confirm</button>`);
-    btns.push(`<button class="btn btn-sm btn-grey" data-shift="${b.record_id}|Not Interested||Not Interested">→ Not Interested</button>`);
-  } else if (isConfirmedBooking(b)) {
-    btns.push(`<button class="btn btn-sm" style="background:var(--purple)" data-shift="${b.record_id}|Completed|Green|Completed">→ Completed</button>`);
+async function exportJsonBackup() {
+  const tables = ['customers', 'bookings', 'followups', 'communications', 'staff'];
+  const payload = { exportedAt: new Date().toISOString(), version: 'v12', data: {} };
+  for (const t of tables) {
+    payload.data[t] = await db.getAll(t);
   }
-  btns.push(`<button class="btn btn-sm btn-danger" data-del="${b.record_id}">Delete</button>`);
-  return btns.join('');
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `velvet-tress-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
-async function openNewBookingModal() {
-  const [bookings, owner] = await Promise.all([getAll('bookings'), isOwner()]);
-  if (!owner) {
-    alert('Unlock Owner Mode in Sync & Settings to create bookings.');
+async function render() {
+  const root = document.getElementById('app-root');
+  if (!root) return;
+
+  const cfg = syncClient.getConfig();
+  const queue = await db.getQueue();
+  updateBadge(cfg.execUrl ? (cfg.lastSync ? 'Synced' : 'Pending Sync') : 'Setup Required');
+
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === activeTab);
+  });
+
+  if (activeTab === 'hub') {
+    root.innerHTML = `
+      <section class="card">
+        <h2>Booking Hub</h2>
+        <div class="hub-wheel-wrap">
+          <div class="circular-tabs-ring" aria-hidden="true"></div>
+          <img src="./vt-logo.png" alt="Central Logo" class="central-logo wheel-center-logo" />
+        </div>
+        <p>Pending Operations: <strong>${queue.length}</strong></p>
+      </section>
+    `;
     return;
   }
-  let uploadedCustomerPhoto = '';
-  const modal = document.getElementById('newBookingModal');
-  const body = document.getElementById('newBookingModalBody');
-  body.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-      <h3 style="margin:0">New Booking</h3>
-      <button class="btn btn-sm btn-outline" id="closeNewBookingBtn">Close</button>
-    </div>
-    <form id="newBookingForm">
-      <input name="customer_name" placeholder="Customer name *" required />
-      <input name="phone" placeholder="Phone number *" required />
-      <label style="font-size:12px;color:var(--muted)">Customer Photo (Optional)</label>
-      <input id="newBookingPhotoInput" type="file" accept="image/*" />
-      <img id="newBookingPhotoPreview" class="cust-photo-preview hidden" alt="Customer preview" />
-      <label style="font-size:12px;color:var(--muted)">Service *</label>
-      <select name="service" required>
-        <option value="Bridal booking">Bridal booking</option>
-        <option value="Party makeup">Party makeup</option>
-      </select>
-      <label style="font-size:12px;color:var(--muted)">Date *</label>
-      <input name="date" type="date" value="${selectedCalDate || localTodayIso()}" required />
-      <div class="grid-2">
-        <div>
-          <label style="font-size:12px;color:var(--muted)">Time (Optional)</label>
-          <input name="start_time" type="time" />
-        </div>
-        <div>
-          <label style="font-size:12px;color:var(--muted)">Duration in mins (Optional)</label>
-          <input name="duration_min" type="number" placeholder="Optional" />
-        </div>
-      </div>
-      <input name="staff" placeholder="Staff member (Optional)" />
-      <div class="grid-2">
-        <div>
-          <label style="font-size:12px;color:var(--muted)">Stage</label>
-          <select name="stage">
-            <option>Booked</option>
-            <option>New Enquiry</option>
-            <option>Completed</option>
-            <option>Not Interested</option>
-          </select>
-        </div>
-        <div>
-          <label style="font-size:12px;color:var(--muted)">Booking Type / Colour</label>
-          <select name="probability">
-            <option value="Green">Green — Confirmed</option>
-            <option value="Red">Red — Likely to confirm</option>
-            <option value="Yellow">Yellow — Less possible</option>
-          </select>
-        </div>
-      </div>
-      <textarea name="notes" placeholder="Notes (Optional)"></textarea>
-      <button class="btn btn-gold" type="submit" style="width:100%;padding:11px">Save Booking</button>
-    </form>
-  `;
-  modal.classList.remove('hidden');
-  document.getElementById('closeNewBookingBtn').onclick = () => modal.classList.add('hidden');
-  modal.onclick = e => { if (e.target === modal) modal.classList.add('hidden'); };
 
-  const photoInput = document.getElementById('newBookingPhotoInput');
-  const photoPreview = document.getElementById('newBookingPhotoPreview');
-  photoInput.onchange = e => {
-    const file = e.target.files && e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      uploadedCustomerPhoto = reader.result;
-      photoPreview.src = uploadedCustomerPhoto;
-      photoPreview.classList.remove('hidden');
-    };
-    reader.readAsDataURL(file);
-  };
-
-  document.getElementById('newBookingForm').onsubmit = async e => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const id = uuid();
-    const code = 'VT-BK-' + String(bookings.length + 1).padStart(5, '0');
-    const now = new Date().toISOString();
-    const durVal = fd.get('duration_min');
-    const record = {
-      record_id: id,
-      booking_code: code,
-      revision: 1,
-      customer_name: fd.get('customer_name'),
-      phone: fd.get('phone'),
-      customer_photo: uploadedCustomerPhoto || '',
-      service: fd.get('service'),
-      date: fd.get('date'),
-      start_time: fd.get('start_time') || '',
-      duration_min: durVal ? Number(durVal) : '',
-      staff: fd.get('staff') || '',
-      stage: fd.get('stage'),
-      probability: fd.get('probability'),
-      notes: fd.get('notes') || '',
-      discussions: [],
-      photos: [],
-      created_at: now,
-      updated_at: now,
-      source: 'PWA',
-      is_deleted: false
-    };
-    await putRecord('bookings', record);
-    await queueOperation('bookings', id, 0, record);
-    modal.classList.add('hidden');
-    updatePill('Pending Sync');
-    await runSync(updatePill);
-    await autoCompletePastConfirmed();
-    renderActive();
-  };
-}
-
-async function openBookingPopup(recordId) {
-  const [bookings, followups, owner] = await Promise.all([getAll('bookings'), getAll('followups'), isOwner()]);
-  const b = bookings.find(item => item.record_id === recordId);
-  if (!b) return;
-
-  const today = localTodayIso();
-  const discussions = Array.isArray(b.discussions) ? [...b.discussions] : [];
-  followups
-    .filter(f => !f.is_deleted && f.linked_booking_id === b.record_id && String(f.scheduled_date || '') <= today && f.notes)
-    .forEach(f => {
-      const exists = discussions.some(d => d.date === f.scheduled_date && d.note === f.notes);
-      if (!exists) {
-        discussions.push({ id: f.record_id, date: f.scheduled_date, time: f.scheduled_time || '', note: f.notes });
-      }
-    });
-  discussions.sort((x, y) => String(x.date || '').localeCompare(String(y.date || '')));
-
-  const photos = Array.isArray(b.photos) ? b.photos : [];
-  const modal = document.getElementById('bookingModal');
-  const body = document.getElementById('bookingModalBody');
-  body.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-      <h3 style="margin:0">${b.booking_code || 'Booking'} — ${b.customer_name}</h3>
-      <button class="btn btn-sm btn-outline" id="closeModalBtn">Close</button>
-    </div>
-    ${b.customer_photo ? `<img src="${b.customer_photo}" class="cust-photo-detail" alt="${b.customer_name}" />` : ''}
-    ${owner ? `
-      <div style="margin-bottom:8px">
-        <label style="font-size:12px;color:var(--muted)">${b.customer_photo ? 'Change Customer Photo' : 'Add Customer Photo'}</label>
-        <input type="file" id="editCustomerPhotoInput" accept="image/*" />
-      </div>
-    ` : ''}
-    <div class="card ${bookingCardClass(b)}" style="margin-bottom:10px">
-      <p style="font-size:13px;margin:0;line-height:1.5">
-        <strong>Phone:</strong> ${b.phone || '-'}<br>
-        <strong>Service:</strong> ${b.service || '-'}<br>
-        <strong>Booking Date:</strong> ${formatDateShort(b.date)}<br>
-        <strong>Follow-up Date:</strong> ${b.followup_date ? formatDateShort(b.followup_date) : '-'}<br>
-        <strong>Time:</strong> ${formatTimeOpt(b.start_time)} • <strong>Duration:</strong> ${formatDurOpt(b.duration_min)}<br>
-        <strong>Staff:</strong> ${b.staff || 'Unassigned'}<br>
-        <strong>Stage:</strong> ${b.stage || 'Booked'}<br>
-        <strong>Notes:</strong> ${b.notes || '-'}
-      </p>
-    </div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-      <a class="btn btn-sm btn-outline" href="tel:${b.phone}">Call</a>
-      <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone, `Hello ${b.customer_name}, regarding your ${b.service} appointment at THE VELVET TRESS on ${formatDateShort(b.date)}.`)}">WhatsApp</a>
-      ${renderShiftButtons(b, owner)}
-    </div>
-    ${isCompletedBooking(b) ? `
-      <div class="card" style="margin-top:8px">
-        <strong>Completed Booking Photos (${photos.length})</strong>
-        ${owner ? `<input type="file" id="completedPhotoInput" accept="image/*" style="margin-top:6px" />` : ''}
-        <div class="photo-grid">
-          ${photos.map(src => `<img src="${src}" alt="Completed work" />`).join('') || '<div style="font-size:12px;color:var(--muted)">No photos added yet.</div>'}
-        </div>
-      </div>
-    ` : ''}
-    ${owner ? `
-      <form id="modalFollowForm" style="border-top:1px solid var(--border);padding-top:10px;margin-top:8px">
-        <strong>Add Follow-up Date & Discussion</strong>
-        <input type="date" name="followup_date" value="${b.followup_date || today}" required />
-        <textarea name="discussion" placeholder="What was discussed with the customer?" required></textarea>
-        <button class="btn btn-gold btn-sm" type="submit">Save Follow-up & Discussion</button>
-      </form>
-    ` : ''}
-    <div style="margin-top:12px">
-      <strong>Conversation History Till Today (${formatDateShort(today)})</strong>
-      <div style="margin-top:6px">
-        ${discussions.map(d => `
-          <div class="disc-item">
-            <strong>${formatDateShort(d.date)} ${d.time || ''}</strong>
-            <div>${d.note || ''}</div>
-          </div>
-        `).join('') || '<div style="font-size:12px;color:var(--muted)">No conversations recorded yet.</div>'}
-      </div>
-    </div>
-  `;
-  modal.classList.remove('hidden');
-  document.getElementById('closeModalBtn').onclick = () => modal.classList.add('hidden');
-  modal.onclick = e => { if (e.target === modal) modal.classList.add('hidden'); };
-
-  const editCustPhoto = document.getElementById('editCustomerPhotoInput');
-  if (editCustPhoto) {
-    editCustPhoto.onchange = e => {
-      const file = e.target.files && e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const now = new Date().toISOString();
-        const baseRev = Number(b.revision) || 1;
-        const updatedBooking = { ...b, customer_photo: reader.result, revision: baseRev + 1, updated_at: now, source: 'PWA' };
-        await putRecord('bookings', updatedBooking);
-        openBookingPopup(b.record_id);
-        renderActive();
-      };
-      reader.readAsDataURL(file);
-    };
+  if (activeTab === 'bookings') {
+    const bookings = await db.getAll('bookings');
+    root.innerHTML = `
+      <section class="card">
+        <h2>Bookings (${bookings.length})</h2>
+        ${bookings.length ? bookings.map((b) => `<p><strong>${b.clientName || b.id}</strong> — ${b.date || ''}</p>`).join('') : '<p>No local bookings yet. Use Import JSON Backup in Settings.</p>'}
+      </section>
+    `;
+    return;
   }
 
-  body.querySelectorAll('[data-shift]').forEach(btn => {
-    btn.onclick = () => {
-      const [id, st, pr, lbl] = btn.dataset.shift.split('|');
-      modal.classList.add('hidden');
-      updateBookingShift(id, st, pr, lbl);
-    };
-  });
-  body.querySelectorAll('[data-del]').forEach(btn => {
-    btn.onclick = () => {
-      modal.classList.add('hidden');
-      deleteBooking(btn.dataset.del);
-    };
-  });
-
-  const photoInput = document.getElementById('completedPhotoInput');
-  if (photoInput) {
-    photoInput.onchange = e => {
-      const file = e.target.files && e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const now = new Date().toISOString();
-        const baseRev = Number(b.revision) || 1;
-        const nextPhotos = [...photos, reader.result];
-        const updatedBooking = { ...b, photos: nextPhotos, revision: baseRev + 1, updated_at: now, source: 'PWA' };
-        await putRecord('bookings', updatedBooking);
-        openBookingPopup(b.record_id);
-        renderActive();
-      };
-      reader.readAsDataURL(file);
-    };
+  if (activeTab === 'customers') {
+    const customers = await db.getAll('customers');
+    root.innerHTML = `
+      <section class="card">
+        <h2>Customers (${customers.length})</h2>
+        ${customers.length ? customers.map((c) => `<p>${c.name || c.id}</p>`).join('') : '<p>No customers loaded.</p>'}
+      </section>
+    `;
+    return;
   }
 
-  const fuForm = document.getElementById('modalFollowForm');
-  if (fuForm) {
-    fuForm.onsubmit = async e => {
-      e.preventDefault();
-      const fd = new FormData(fuForm);
-      const fuDate = fd.get('followup_date');
-      const note = fd.get('discussion');
-      const now = new Date().toISOString();
-      const baseRev = Number(b.revision) || 1;
-      const nextDisc = [...discussions, { id: uuid(), date: today, time: new Date().toTimeString().slice(0, 5), note }];
-      const updatedBooking = { ...b, followup_date: fuDate, discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
-      await putRecord('bookings', updatedBooking);
-      await queueOperation('bookings', b.record_id, baseRev, updatedBooking);
-
-      const fuId = uuid();
-      const fuRecord = {
-        record_id: fuId,
-        revision: 1,
-        customer_name: b.customer_name,
-        phone: b.phone,
-        scheduled_date: fuDate,
-        scheduled_time: '11:00',
-        staff: b.staff || '',
-        status: 'Pending',
-        linked_booking_id: b.record_id,
-        notes: note,
-        created_at: now,
-        updated_at: now,
-        is_deleted: false
-      };
-      await putRecord('followups', fuRecord);
-      await queueOperation('followups', fuId, 0, fuRecord);
-
-      updatePill('Pending Sync');
-      await runSync(updatePill);
-      openBookingPopup(b.record_id);
-      renderActive();
-    };
-  }
-}
-
-async function renderDashboard() {
-  await autoCompletePastConfirmed();
-  const [bookings, followups] = await Promise.all([getAll('bookings'), getAll('followups')]);
-  const active = bookings.filter(b => !b.is_deleted && b.stage !== 'Cancelled');
-  const today = localTodayIso();
-
-  const confirmedCount = active.filter(isConfirmedBooking).length;
-  const likelyCount = active.filter(isLikelyBooking).length;
-  const lessCount = active.filter(isLessPossibleBooking).length;
-  const dueFollowCount = followups.filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && String(f.scheduled_date || '') === today).length;
-
-  document.getElementById('view-dashboard').innerHTML = `
-    <div class="card dashboard-card">
-      <div class="circle-ring">
-        <button class="circle-center-logo" id="cLogoCompleted" title="View Completed Bookings">
-          <img src="vt-logo.png" alt="THE VELVET TRESS" onerror="this.alt='VT'" />
-        </button>
-        <button class="circle-btn c-green pos-0" id="cConfirm">
-          <span class="count">${confirmedCount}</span>
-          <span class="label">Confirm Booking</span>
-        </button>
-        <button class="circle-btn c-red pos-1" id="cLikely">
-          <span class="count">${likelyCount}</span>
-          <span class="label">Likely to Confirm</span>
-        </button>
-        <button class="circle-btn c-yellow pos-2" id="cLess">
-          <span class="count">${lessCount}</span>
-          <span class="label">Less Possible</span>
-        </button>
-        <button class="circle-btn c-calendar pos-3" id="cCalendar">
-          <span class="count">${active.length}</span>
-          <span class="label">Calendar</span>
-        </button>
-        <button class="circle-btn c-followup pos-4" id="cFollowup">
-          <span class="count">${dueFollowCount}</span>
-          <span class="label">Today's Follow-up</span>
-        </button>
+  root.innerHTML = `
+    <section class="card">
+      <h2>Sync & Settings</h2>
+      <div class="field-row">
+        <label for="exec-url-input">Google Apps Script Web App URL (/exec)</label>
+        <input id="exec-url-input" type="url" value="${cfg.execUrl}" placeholder="https://script.google.com/macros/s/.../exec" />
       </div>
-      <div class="dashboard-brand-footer">
-        <button class="brand-spin-logo" id="cBottomBrandLogo" title="View Completed Bookings">
-          <img src="vt-logo.png" alt="THE VELVET TRESS" onerror="this.alt='VT'" />
-        </button>
-        <span class="brand-footer-caption">THE VELVET TRESS</span>
+      <div class="field-row">
+        <label for="owner-pin-input">Owner Passphrase / Token (optional for view-only)</label>
+        <input id="owner-pin-input" type="password" value="${cfg.ownerToken}" placeholder="Leave blank for view-only" />
       </div>
-    </div>
+      <div class="backup-actions">
+        <button type="button" id="btn-save-sync" class="btn-secondary">Save URL</button>
+        <button type="button" id="btn-sync-now" class="btn-primary">Sync Now</button>
+        <button type="button" id="btn-export-json" class="btn-secondary">Export JSON Backup</button>
+        <button type="button" id="btn-import-json" class="btn-secondary">Import JSON Backup</button>
+        <input type="file" id="input-import-json" accept=".json,application/json" style="display:none" />
+      </div>
+      <p style="margin-top:12px;">Pending Operations: <strong>${queue.length}</strong> | Last Sync: <strong>${cfg.lastSync || 'Never'}</strong></p>
+    </section>
   `;
 
-  document.getElementById('cLogoCompleted').onclick = () => { bookingFilter = 'Completed'; switchTab('bookings'); };
-  document.getElementById('cBottomBrandLogo').onclick = () => { bookingFilter = 'Completed'; switchTab('bookings'); };
-  document.getElementById('cConfirm').onclick = () => { bookingFilter = 'Green'; switchTab('bookings'); };
-  document.getElementById('cLikely').onclick = () => { bookingFilter = 'Red'; switchTab('bookings'); };
-  document.getElementById('cLess').onclick = () => { bookingFilter = 'Yellow'; switchTab('bookings'); };
-  document.getElementById('cCalendar').onclick = () => switchTab('calendar');
-  document.getElementById('cFollowup').onclick = () => switchTab('followups');
+  document.getElementById('btn-save-sync')?.addEventListener('click', async () => {
+    const execUrl = document.getElementById('exec-url-input')?.value || '';
+    const ownerToken = document.getElementById('owner-pin-input')?.value || '';
+    syncClient.setConfig({ execUrl, ownerToken });
+    alert('Sync settings saved.');
+    await render();
+  });
+
+  document.getElementById('btn-sync-now')?.addEventListener('click', async () => {
+    const res = await syncClient.syncNow();
+    alert(res.ok ? 'Sync complete.' : (res.error || 'Sync Failed'));
+    await render();
+  });
+
+  document.getElementById('btn-export-json')?.addEventListener('click', exportJsonBackup);
+  attachImportJsonHandler();
 }
 
-async function renderBookings() {
-  await autoCompletePastConfirmed();
-  const [bookings, owner] = await Promise.all([getAll('bookings'), isOwner()]);
-  const active = bookings.filter(b => !b.is_deleted && b.stage !== 'Cancelled');
-
-  let filtered = active;
-  let heading = 'All Bookings';
-  if (bookingFilter === 'Green') { filtered = active.filter(isConfirmedBooking); heading = 'Confirmed Bookings'; }
-  else if (bookingFilter === 'Red') { filtered = active.filter(isLikelyBooking); heading = 'Likely to Confirm'; }
-  else if (bookingFilter === 'Yellow') { filtered = active.filter(isLessPossibleBooking); heading = 'Less Possible Bookings'; }
-  else if (bookingFilter === 'Completed') { filtered = active.filter(isCompletedBooking); heading = 'Completed Bookings'; }
-  else if (bookingFilter === 'NotInterested') { filtered = active.filter(isNotInterestedBooking); heading = 'Not Interested'; }
-  const list = sortByDateAsc(filtered);
-
-  const filterBar = `
-    <div class="card">
-      <div class="filter-bar">
-        <button class="filter-btn ${bookingFilter === 'ALL' ? 'active' : ''}" data-f="ALL">All</button>
-        <button class="filter-btn ${bookingFilter === 'Green' ? 'active' : ''}" data-f="Green">Confirmed</button>
-        <button class="filter-btn ${bookingFilter === 'Red' ? 'active' : ''}" data-f="Red">Likely</button>
-        <button class="filter-btn ${bookingFilter === 'Yellow' ? 'active' : ''}" data-f="Yellow">Less Possible</button>
-        <button class="filter-btn ${bookingFilter === 'Completed' ? 'active' : ''}" data-f="Completed">Completed</button>
-        <button class="filter-btn ${bookingFilter === 'NotInterested' ? 'active' : ''}" data-f="NotInterested">Not Interested</button>
-      </div>
-    </div>
-  `;
-
-  const topBar = `
-    <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-      <h3 style="margin:0">${heading} (${list.length})</h3>
-      ${owner ? `<button class="btn btn-gold btn-sm" id="openNewBookingBtn">+ New Booking</button>` : ''}
-    </div>
-  `;
-
-  const rowsHtml = list.map(b => `
-    <div class="card ${bookingCardClass(b)}" style="cursor:pointer" data-open="${b.record_id}">
-      <strong>${formatDateShort(b.date)} ${b.start_time ? '• ' + b.start_time : ''} — ${b.customer_name}</strong>
-      <div style="font-size:13px;margin:4px 0">${b.booking_code || ''} • ${b.service} • ${b.staff || 'Unassigned'}</div>
-      <div style="font-size:12px;opacity:0.85">Stage: ${b.stage || 'Booked'}</div>
-      <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap" onclick="event.stopPropagation()">
-        <a class="btn btn-sm btn-outline" href="tel:${b.phone}">Call</a>
-        <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone, `Hello ${b.customer_name}, confirming your ${b.service} appointment at THE VELVET TRESS on ${formatDateShort(b.date)}.`)}">WhatsApp</a>
-        ${renderShiftButtons(b, owner)}
-      </div>
-    </div>`).join('') || '<div class="card">No bookings in this category.</div>';
-
-  document.getElementById('view-bookings').innerHTML = filterBar + topBar + rowsHtml;
-
-  document.querySelectorAll('#view-bookings [data-f]').forEach(btn => {
-    btn.onclick = () => { bookingFilter = btn.dataset.f; renderBookings(); };
+document.querySelectorAll('.nav-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    activeTab = btn.dataset.tab || 'hub';
+    await render();
   });
-  const newBtn = document.getElementById('openNewBookingBtn');
-  if (newBtn) newBtn.onclick = openNewBookingModal;
-
-  document.querySelectorAll('#view-bookings [data-open]').forEach(card => {
-    card.onclick = () => openBookingPopup(card.dataset.open);
-  });
-  document.querySelectorAll('#view-bookings [data-shift]').forEach(btn => {
-    btn.onclick = () => {
-      const [id, st, pr, lbl] = btn.dataset.shift.split('|');
-      updateBookingShift(id, st, pr, lbl);
-    };
-  });
-  document.querySelectorAll('#view-bookings [data-del]').forEach(btn => {
-    btn.onclick = () => deleteBooking(btn.dataset.del);
-  });
-}
-
-async function renderCalendar() {
-  const [bookings, owner] = await Promise.all([getAll('bookings'), isOwner()]);
-  const active = bookings.filter(b => !b.is_deleted && b.stage !== 'Cancelled');
-
-  const year = calMonthDate.getFullYear();
-  const month = calMonthDate.getMonth();
-  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
-  const firstDow = new Date(year, month, 1).getDay();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const monthLabel = `${MONTHS_SHORT[month]} ${String(year).slice(-2)}`;
-
-  const monthBookings = active.filter(b => String(b.date || '').startsWith(monthPrefix));
-
-  let cells = '';
-  ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].forEach(d => { cells += `<div class="cal-dow">${d}</div>`; });
-  for (let i = 0; i < firstDow; i++) cells += `<div class="cal-day" style="opacity:0.35"></div>`;
-
-  for (let day = 1; day <= daysInMonth; day++) {
-    const iso = `${monthPrefix}-${String(day).padStart(2, '0')}`;
-    const dayBookings = monthBookings.filter(b => b.date === iso);
-    const dots = dayBookings.slice(0, 3).map(b =>
-      `<div class="cal-dot ${calDotClass(b)}">${b.start_time ? b.start_time + ' ' : ''}${b.customer_name}</div>`
-    ).join('');
-    const more = dayBookings.length > 3 ? `<div style="font-size:9px;color:var(--muted)">+${dayBookings.length - 3} more</div>` : '';
-    cells += `
-      <div class="cal-day ${iso === selectedCalDate ? 'selected' : ''}" data-date="${iso}">
-        <div class="day-num">${day}</div>
-        ${dots}${more}
-      </div>`;
-  }
-
-  const dayList = sortByDateAsc(monthBookings.filter(b => b.date === selectedCalDate));
-  const dayCards = dayList.map(b => `
-    <div class="card ${bookingCardClass(b)}" style="cursor:pointer" data-open="${b.record_id}">
-      <strong>${b.start_time ? b.start_time + ' — ' : ''}${b.customer_name}</strong>
-      <div style="font-size:13px">${b.service} • ${b.staff || 'Unassigned'} • Stage: ${b.stage || 'Booked'}</div>
-      <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap" onclick="event.stopPropagation()">
-        ${renderShiftButtons(b, owner)}
-      </div>
-    </div>`).join('') || '<div class="card">No bookings on this date.</div>';
-
-  document.getElementById('view-calendar').innerHTML = `
-    <div class="card cal-swipe-area" id="calSwipeBox">
-      <div class="cal-header">
-        <button class="btn btn-sm btn-outline" id="prevMonthBtn">Prev</button>
-        <strong>${monthLabel} (${monthBookings.length} bookings)</strong>
-        <button class="btn btn-sm btn-outline" id="nextMonthBtn">Next</button>
-      </div>
-      <div class="cal-hint">Swipe/scroll left for next month • Swipe/scroll right for previous month</div>
-      <div class="cal-grid">${cells}</div>
-    </div>
-    <div class="card"><h3 style="margin:0">Bookings on ${formatDateShort(selectedCalDate)} (${dayList.length})</h3></div>
-    ${dayCards}`;
-
-  document.getElementById('prevMonthBtn').onclick = () => { calMonthDate.setMonth(calMonthDate.getMonth() - 1); renderCalendar(); };
-  document.getElementById('nextMonthBtn').onclick = () => { calMonthDate.setMonth(calMonthDate.getMonth() + 1); renderCalendar(); };
-
-  const swipeBox = document.getElementById('calSwipeBox');
-  let touchStartX = null;
-  swipeBox.addEventListener('touchstart', e => { touchStartX = e.changedTouches[0].clientX; }, { passive: true });
-  swipeBox.addEventListener('touchend', e => {
-    if (touchStartX === null) return;
-    const dx = e.changedTouches[0].clientX - touchStartX;
-    touchStartX = null;
-    if (dx < -45) { calMonthDate.setMonth(calMonthDate.getMonth() + 1); renderCalendar(); }
-    else if (dx > 45) { calMonthDate.setMonth(calMonthDate.getMonth() - 1); renderCalendar(); }
-  }, { passive: true });
-
-  let wheelLock = false;
-  swipeBox.addEventListener('wheel', e => {
-    if (Math.abs(e.deltaX) > 30 && !wheelLock) {
-      wheelLock = true;
-      if (e.deltaX < 0) calMonthDate.setMonth(calMonthDate.getMonth() + 1);
-      else calMonthDate.setMonth(calMonthDate.getMonth() - 1);
-      renderCalendar();
-      setTimeout(() => { wheelLock = false; }, 350);
-    }
-  }, { passive: true });
-
-  document.querySelectorAll('#view-calendar .cal-day[data-date]').forEach(el => {
-    el.onclick = () => { selectedCalDate = el.dataset.date; renderCalendar(); };
-  });
-  document.querySelectorAll('#view-calendar [data-open]').forEach(el => {
-    el.onclick = () => openBookingPopup(el.dataset.open);
-  });
-  document.querySelectorAll('#view-calendar [data-shift]').forEach(btn => {
-    btn.onclick = () => {
-      const [id, st, pr, lbl] = btn.dataset.shift.split('|');
-      updateBookingShift(id, st, pr, lbl);
-    };
-  });
-  document.querySelectorAll('#view-calendar [data-del]').forEach(btn => {
-    btn.onclick = () => deleteBooking(btn.dataset.del);
-  });
-}
-
-async function renderFollowups() {
-  const [followups, bookings, owner] = await Promise.all([getAll('followups'), getAll('bookings'), isOwner()]);
-  const today = localTodayIso();
-
-  const list = followups
-    .filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && String(f.scheduled_date || '') === today)
-    .sort((a, b) => String(a.scheduled_date || '').localeCompare(String(b.scheduled_date || '')));
-
-  const cards = list.map(f => {
-    const linkedBooking = bookings.find(b => b.record_id === f.linked_booking_id);
-    const openId = linkedBooking ? linkedBooking.record_id : '';
-    return `
-      <div class="card" ${openId ? `style="cursor:pointer" data-open-booking="${openId}"` : ''}>
-        <div style="display:flex;justify-content:space-between;align-items:center">
-          <strong>${f.customer_name}</strong>
-          <span class="badge prob-Yellow">Today</span>
-        </div>
-        <div style="font-size:13px;margin:4px 0">Follow-up: ${formatDateShort(f.scheduled_date)} • Phone: ${f.phone || '-'}</div>
-        ${linkedBooking ? `<div style="font-size:12px;color:var(--muted)">Booking Date: ${formatDateShort(linkedBooking.date)} • ${linkedBooking.service || ''}</div>` : ''}
-        <div style="font-size:13px;color:var(--muted)">${f.notes || ''}</div>
-        <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap" onclick="event.stopPropagation()">
-          <a class="btn btn-sm btn-outline" href="tel:${f.phone}">Call</a>
-          <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(f.phone, `Hello ${f.customer_name}, following up from THE VELVET TRESS, Rewari.`)}">WhatsApp</a>
-          ${owner ? `
-            <button class="btn btn-sm prob-Green" data-fu-status="${f.record_id}|Confirmed">Confirm Booking</button>
-            <button class="btn btn-sm prob-Red" data-fu-status="${f.record_id}|Rejected">Reject</button>
-            <button class="btn btn-sm btn-outline" data-fu-next="${f.record_id}">Assign Next Follow-up</button>
-          ` : ''}
-        </div>
-        <div class="hidden" id="nextBox-${f.record_id}" style="margin-top:8px" onclick="event.stopPropagation()">
-          <input type="date" id="nextDate-${f.record_id}" value="${today}" />
-          <input type="text" id="nextNote-${f.record_id}" placeholder="Discussion note for next follow-up" />
-          <button class="btn btn-sm btn-gold" data-fu-save="${f.record_id}">Save Next Follow-up</button>
-        </div>
-      </div>`;
-  }).join('') || '<div class="card">No follow-ups scheduled for today.</div>';
-
-  document.getElementById('view-followups').innerHTML = `
-    <div class="card"><h3 style="margin:0">Today's Follow-ups (${list.length})</h3></div>
-    ${cards}`;
-
-  document.querySelectorAll('#view-followups [data-open-booking]').forEach(card => {
-    card.onclick = () => openBookingPopup(card.dataset.openBooking);
-  });
-
-  document.querySelectorAll('[data-fu-status]').forEach(btn => {
-    btn.onclick = async () => {
-      const [id, status] = btn.dataset.fuStatus.split('|');
-      const ok = window.confirm(`Are you sure you want to mark this follow-up as "${status}"?`);
-      if (!ok) return;
-      const fu = followups.find(x => x.record_id === id);
-      if (!fu) return;
-      const now = new Date().toISOString();
-      const baseRev = Number(fu.revision) || 1;
-      const updated = { ...fu, status, completed_at: now, updated_at: now, revision: baseRev + 1 };
-      await putRecord('followups', updated);
-      await queueOperation('followups', id, baseRev, updated);
-      await runSync(updatePill);
-      renderFollowups();
-    };
-  });
-
-  document.querySelectorAll('[data-fu-next]').forEach(btn => {
-    btn.onclick = () => {
-      const box = document.getElementById('nextBox-' + btn.dataset.fuNext);
-      if (box) box.classList.toggle('hidden');
-    };
-  });
-
-  document.querySelectorAll('[data-fu-save]').forEach(btn => {
-    btn.onclick = async () => {
-      const id = btn.dataset.fuSave;
-      const fu = followups.find(x => x.record_id === id);
-      if (!fu) return;
-      const nextDate = document.getElementById('nextDate-' + id).value;
-      const nextNote = document.getElementById('nextNote-' + id).value;
-      const now = new Date().toISOString();
-      const baseRev = Number(fu.revision) || 1;
-      const oldUpdated = { ...fu, status: 'Rescheduled', updated_at: now, revision: baseRev + 1 };
-      await putRecord('followups', oldUpdated);
-      await queueOperation('followups', id, baseRev, oldUpdated);
-
-      const newId = uuid();
-      const newFu = {
-        record_id: newId, revision: 1,
-        customer_name: fu.customer_name, phone: fu.phone,
-        scheduled_date: nextDate, scheduled_time: fu.scheduled_time || '11:00',
-        staff: fu.staff || '', status: 'Pending',
-        linked_booking_id: fu.linked_booking_id || '',
-        notes: nextNote || fu.notes || '',
-        created_at: now, updated_at: now, is_deleted: false
-      };
-      await putRecord('followups', newFu);
-      await queueOperation('followups', newId, 0, newFu);
-      await runSync(updatePill);
-      renderFollowups();
-    };
-  });
-}
-
-async function renderCustomers() {
-  const customers = (await getAll('customers')).filter(c => !c.is_deleted);
-  document.getElementById('view-customers').innerHTML = `
-    <div class="card">
-      <h3 style="margin-top:0">Customers (${customers.length})</h3>
-      ${customers.map(c => `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><strong>${c.name}</strong> — ${c.phone}</div>`).join('') || 'No customers synced yet.'}
-    </div>`;
-}
-
-async function renderSync() {
-  const [url, lastSync, queue, owner] = await Promise.all([
-    getSetting('apps_script_url', ''), getSetting('last_sync_at', 'Never'),
-    getAll('sync_queue'), isOwner()
-  ]);
-
-  document.getElementById('view-sync').innerHTML = `
-    <div class="card">
-      <h3 style="margin-top:0">Synchronisation Status</h3>
-      <p><strong>Status:</strong> ${syncStatus}<br><strong>Last Sync:</strong> ${lastSync === 'Never' ? 'Never' : formatDateShort(lastSync)}<br><strong>Pending Operations:</strong> ${queue.length}</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn btn-gold" id="syncNowBtn">Sync Now</button>
-        <button class="btn btn-outline" id="exportBtn">Export JSON Backup</button>
-      </div>
-    </div>
-    <div class="card">
-      <h3 style="margin-top:0">Connection & Owner Auth</h3>
-      <input id="apiUrlInput" value="${url}" placeholder="https://script.google.com/macros/s/.../exec" />
-      <input id="viewKeyInput" placeholder="View Key (optional)" />
-      <input id="ownerPinInput" type="password" placeholder="Owner Passphrase (primary device only)" />
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn" id="saveConnBtn">Save URL</button>
-        <button class="btn btn-gold" id="loginOwnerBtn">${owner ? 'Re-authenticate Owner' : 'Unlock Owner Mode'}</button>
-      </div>
-    </div>`;
-
-  document.getElementById('syncNowBtn').onclick = () => runSync(updatePill).then(renderSync);
-  document.getElementById('exportBtn').onclick = async () => {
-    const snapshot = {
-      exported_at: new Date().toISOString(),
-      customers: await getAll('customers'),
-      bookings: await getAll('bookings'),
-      followups: await getAll('followups'),
-      communications: await getAll('communications'),
-      staff: await getAll('staff')
-    };
-    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `velvet-tress-backup-${localTodayIso()}.json`;
-    a.click();
-  };
-  document.getElementById('saveConnBtn').onclick = async () => {
-    await setSetting('apps_script_url', document.getElementById('apiUrlInput').value.trim());
-    await setSetting('view_key', document.getElementById('viewKeyInput').value.trim());
-    alert('Saved.');
-  };
-  document.getElementById('loginOwnerBtn').onclick = async () => {
-    const apiUrl = document.getElementById('apiUrlInput').value.trim();
-    const pin = document.getElementById('ownerPinInput').value.trim();
-    if (!apiUrl || !pin) return alert('Enter Apps Script URL and Owner Passphrase.');
-    await setSetting('apps_script_url', apiUrl);
-    const res = await fetch(apiUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action: 'login_owner', pin })
-    });
-    const data = await res.json();
-    if (data.ok && data.token) {
-      await setSetting('owner_token', data.token);
-      alert('Owner access enabled.');
-      renderSync();
-    } else {
-      alert(data.error || 'Authentication failed.');
-    }
-  };
-}
-
-function switchTab(tab) {
-  activeTab = tab;
-  if (tab !== 'bookings') bookingFilter = 'ALL';
-  if (tab === 'calendar') {
-    const now = new Date();
-    calMonthDate = new Date(now.getFullYear(), now.getMonth(), 1);
-    selectedCalDate = localTodayIso();
-  }
-  document.querySelectorAll('main section').forEach(s => s.classList.add('hidden'));
-  const target = document.getElementById('view-' + activeTab);
-  if (target) target.classList.remove('hidden');
-  document.querySelectorAll('nav.bottom-nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === activeTab));
-  renderActive();
-}
-
-function renderActive() {
-  if (activeTab === 'dashboard') renderDashboard();
-  if (activeTab === 'bookings') renderBookings();
-  if (activeTab === 'calendar') renderCalendar();
-  if (activeTab === 'followups') renderFollowups();
-  if (activeTab === 'customers') renderCustomers();
-  if (activeTab === 'sync') renderSync();
-}
-
-document.querySelectorAll('nav.bottom-nav button').forEach(btn => {
-  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
-window.addEventListener('online', () => { updatePill('Syncing'); runSync(updatePill); });
-window.addEventListener('offline', () => updatePill('Offline'));
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js?v=12').catch(() => {});
+  });
+}
 
-(async function init() {
-  try { await openDB(); } catch (err) { showBanner('IndexedDB error: ' + err.message); }
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
-  try {
-    const storage = await requestPersistentStorage();
-    if (!storage.persisted) showBanner('Note: Persistent storage not granted. Install via Share -> Add to Home Screen.');
-  } catch (_) {}
-  initIdleWatcher();
-  await autoCompletePastConfirmed();
-  switchTab('dashboard');
-  runSync(updatePill);
-})();
+window.addEventListener('DOMContentLoaded', render);

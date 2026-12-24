@@ -2,67 +2,32 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#5D1A2B" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-title" content="Velvet Tress" />
-  <link rel="manifest" href="manifest.json" />
-  <link rel="apple-touch-icon" href="assets/vt-logo.png" />
-  <link rel="stylesheet" href="styles.css" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>THE VELVET TRESS</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="icon" href="./vt-logo.png" />
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <img src="assets/vt-logo.png" alt="VT" onerror="this.style.display='none'" />
-      <div>
-        <h1>THE VELVET TRESS</h1>
-        <small>PhoneX Mall, Rewari</small>
-      </div>
+  <header class="app-header">
+    <div class="brand-row">
+      <img src="./vt-logo.png" alt="THE VELVET TRESS" class="header-logo" />
+      <span class="brand-title">THE VELVET TRESS</span>
     </div>
-    <span id="syncPill" class="sync-pill">Offline</span>
+    <span id="sync-status-badge" class="status-badge">Setup Required</span>
   </header>
 
-  <main id="app">
-    <div id="storageWarn" class="warn-banner hidden"></div>
-    <section id="view-dashboard"></section>
-    <section id="view-bookings" class="hidden"></section>
-    <section id="view-calendar" class="hidden"></section>
-    <section id="view-followups" class="hidden"></section>
-    <section id="view-customers" class="hidden"></section>
-    <section id="view-sync" class="hidden"></section>
-  </main>
+  <main id="app-root" class="app-main"></main>
 
-  <div id="bookingModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card" id="bookingModalBody"></div>
-  </div>
-
-  <div id="newBookingModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card" id="newBookingModalBody"></div>
-  </div>
-
-  <div id="lockScreenModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card lock-card" id="lockScreenBody">
-      <div class="lock-logo-wrap">
-        <img src="assets/vt-logo.png" alt="THE VELVET TRESS" onerror="this.style.display='none'" />
-      </div>
-      <h2 style="margin:6px 0 4px;color:var(--burgundy)">Session Timed Out</h2>
-      <p style="font-size:13px;color:var(--muted);margin:0 0 14px">
-        Left unattended for 5 minutes. Screen locked for security.
-      </p>
-      <button class="btn btn-gold" id="unlockScreenBtn" style="width:100%;padding:12px">Unlock Screen</button>
-    </div>
-  </div>
-
-  <nav class="bottom-nav">
-    <button data-tab="dashboard" class="active">Dashboard</button>
-    <button data-tab="bookings">Bookings</button>
-    <button data-tab="calendar">Calendar</button>
-    <button data-tab="followups">Today's Follow-up</button>
-    <button data-tab="customers">Customers</button>
-    <button data-tab="sync">Sync & Settings</button>
+  <nav class="bottom-nav" aria-label="Primary Navigation">
+    <button type="button" class="nav-btn active" data-tab="hub">Hub</button>
+    <button type="button" class="nav-btn" data-tab="bookings">Bookings</button>
+    <button type="button" class="nav-btn" data-tab="customers">Customers</button>
+    <button type="button" class="nav-btn" data-tab="settings">Settings</button>
   </nav>
 
-  <script type="module" src="app.js"></script>
+  <script src="./db.js"></script>
+  <script src="./sync.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>
