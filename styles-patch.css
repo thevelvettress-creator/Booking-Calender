@@ -8,7 +8,7 @@
   }
 }
 
-/* Adjust 28s to match the exact animation-duration of your circular tabs ring */
+/* Match 28s to the exact animation-duration used by your circular tabs ring */
 .central-logo,
 .hub-logo img,
 .wheel-center-logo {
