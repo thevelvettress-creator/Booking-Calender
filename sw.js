@@ -1,4 +1,4 @@
-const CACHE_NAME = 'velvet-tress-v12';
+const CACHE_NAME = 'velvet-tress-v13';
 const ASSETS = [
   './',
   './index.html',

@@ -70,7 +70,42 @@ body {
   position: absolute;
   inset: 0;
   border-radius: 50%;
+  border: 1px dashed rgba(140, 109, 70, 0.35);
   animation: vtSpinClockwise var(--ring-duration) linear infinite;
+}
+
+.orbit-tab {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 72px;
+  height: 72px;
+  margin: -36px 0 0 -36px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  background: #ffffff;
+  color: var(--charcoal);
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 6px;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  transform: rotate(var(--angle)) translate(112px) rotate(calc(-1 * var(--angle)));
+}
+
+.orbit-tab-label {
+  display: inline-block;
+  animation: vtSpinAnticlockwise var(--ring-duration) linear infinite;
+}
+
+.orbit-tab.active {
+  background: var(--charcoal);
+  color: #ffffff;
+  border-color: var(--charcoal);
 }
 
 .central-logo,

@@ -47,7 +47,7 @@ function attachImportJsonHandler() {
 
 async function exportJsonBackup() {
   const tables = ['customers', 'bookings', 'followups', 'communications', 'staff'];
-  const payload = { exportedAt: new Date().toISOString(), version: 'v12', data: {} };
+  const payload = { exportedAt: new Date().toISOString(), version: 'v12-tabs', data: {} };
   for (const t of tables) {
     payload.data[t] = await db.getAll(t);
   }
@@ -73,16 +73,41 @@ async function render() {
   });
 
   if (activeTab === 'hub') {
+    const orbitTabs = [
+      { id: 'bookings', label: 'Bookings', angle: '0deg' },
+      { id: 'customers', label: 'Customers', angle: '90deg' },
+      { id: 'settings', label: 'Settings', angle: '180deg' },
+      { id: 'hub', label: 'Hub', angle: '270deg' }
+    ];
+
     root.innerHTML = `
       <section class="card">
         <h2>Booking Hub</h2>
         <div class="hub-wheel-wrap">
-          <div class="circular-tabs-ring" aria-hidden="true"></div>
+          <div class="circular-tabs-ring" aria-label="Circular Hub Tabs">
+            ${orbitTabs.map((t) => `
+              <button
+                type="button"
+                class="orbit-tab ${t.id === activeTab ? 'active' : ''}"
+                data-tab="${t.id}"
+                style="--angle:${t.angle}"
+              >
+                <span class="orbit-tab-label">${t.label}</span>
+              </button>
+            `).join('')}
+          </div>
           <img src="./vt-logo.png" alt="Central Logo" class="central-logo wheel-center-logo" />
         </div>
         <p>Pending Operations: <strong>${queue.length}</strong></p>
       </section>
     `;
+
+    root.querySelectorAll('.orbit-tab').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        activeTab = btn.dataset.tab || 'hub';
+        await render();
+      });
+    });
     return;
   }
 
@@ -157,7 +182,7 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js?v=12').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=13').catch(() => {});
   });
 }
 
