@@ -12,6 +12,7 @@ let monitorMode = 'makeup'; // 'makeup' | 'membership'
 let bookingFilter = 'ALL'; // ALL | Green | Red | Yellow | Completed | NotInterested
 let bookingViewMode = 'full'; // 'full' | 'single' | 'hub'
 let membershipFilter = 'ALL'; // ALL | Green | Red | Yellow | NotInterested | Completed
+let membershipListOpen = false;
 let calMonthDate = new Date();
 calMonthDate.setDate(1);
 let selectedCalDate = localTodayIso();
@@ -720,9 +721,12 @@ async function renderMembershipList(containerId) {
   `;
 
   const topBar = `
-    <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <h3 style="margin:0">${heading} (${filtered.length})</h3>
-      ${owner ? `<button class="btn btn-gold btn-sm" id="openNewMembershipBtn">+ New Membership</button>` : ''}
+      <div style="display:flex;gap:6px;align-items:center">
+        ${owner ? `<button class="btn btn-gold btn-sm" id="openNewMembershipBtn">+ New Membership</button>` : ''}
+        <button class="btn btn-outline btn-sm" id="collapseMembershipListBtn">Hide</button>
+      </div>
     </div>
   `;
 
@@ -744,6 +748,14 @@ async function renderMembershipList(containerId) {
   target.querySelectorAll('[data-mf]').forEach(btn => {
     btn.onclick = () => { membershipFilter = btn.dataset.mf; renderMembershipList(containerId); };
   });
+  const hideMemBtn = document.getElementById('collapseMembershipListBtn');
+  if (hideMemBtn) {
+    hideMemBtn.onclick = () => {
+      membershipListOpen = false;
+      const el = document.getElementById(containerId);
+      if (el) el.innerHTML = '';
+    };
+  }
   const newMemBtn = document.getElementById('openNewMembershipBtn');
   if (newMemBtn) newMemBtn.onclick = openNewMembershipModal;
   target.querySelectorAll('[data-open]').forEach(card => {
@@ -822,6 +834,7 @@ async function renderDashboard() {
     document.getElementById('modeMembershipBtn').onclick = () => { monitorMode = 'membership'; renderDashboard(); };
     const focusMembershipCategory = async (filterKey) => {
       membershipFilter = filterKey;
+      membershipListOpen = true;
       await renderMembershipList('membershipDashList');
       const listEl = document.getElementById('membershipDashList');
       if (listEl) listEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -830,7 +843,12 @@ async function renderDashboard() {
     document.getElementById('mConfirmBtn').onclick = () => focusMembershipCategory('Green');
     document.getElementById('mLikelyBtn').onclick = () => focusMembershipCategory('Red');
     document.getElementById('mLessBtn').onclick = () => focusMembershipCategory('Yellow');
-    renderMembershipList('membershipDashList');
+    if (membershipListOpen) {
+      renderMembershipList('membershipDashList');
+    } else {
+      const listEl = document.getElementById('membershipDashList');
+      if (listEl) listEl.innerHTML = '';
+    }
     return;
   }
 
@@ -1281,6 +1299,9 @@ async function renderSync() {
 
 function switchTab(tab, resetMode = true) {
   activeTab = tab;
+  if (tab !== 'dashboard') {
+    membershipListOpen = false;
+  }
   if (tab !== 'bookings') {
     bookingFilter = 'ALL';
     bookingViewMode = 'full';
@@ -1339,10 +1360,20 @@ function injectGlobalNavStyles() {
       left: 0;
       right: 0;
       bottom: 0;
-      transform: translateY(calc(100% - 14px));
+      transform: translateY(calc(100% - 34px));
       transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
       z-index: 40;
       padding-bottom: env(safe-area-inset-bottom, 4px);
+    }
+    nav.bottom-nav::before {
+      content: '';
+      display: block;
+      grid-column: 1 / -1;
+      width: 46px;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(212, 175, 55, 0.75);
+      margin: 2px auto 6px;
     }
     nav.bottom-nav.pulled-up {
       transform: translateY(0);
