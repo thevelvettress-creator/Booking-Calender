@@ -725,7 +725,7 @@ async function renderMembershipList(containerId) {
       <h3 style="margin:0">${heading} (${filtered.length})</h3>
       <div style="display:flex;gap:6px;align-items:center">
         ${owner ? `<button class="btn btn-gold btn-sm" id="openNewMembershipBtn">+ New Membership</button>` : ''}
-        <button class="btn btn-outline btn-sm" id="collapseMembershipListBtn">Hide</button>
+        <button class="btn btn-outline btn-sm" id="collapseMembershipListBtn">Back to Ring</button>
       </div>
     </div>
   `;
@@ -752,8 +752,7 @@ async function renderMembershipList(containerId) {
   if (hideMemBtn) {
     hideMemBtn.onclick = () => {
       membershipListOpen = false;
-      const el = document.getElementById(containerId);
-      if (el) el.innerHTML = '';
+      renderDashboard();
     };
   }
   const newMemBtn = document.getElementById('openNewMembershipBtn');
@@ -797,9 +796,8 @@ async function renderDashboard() {
   `;
 
   if (monitorMode === 'membership') {
-    document.getElementById('view-dashboard').innerHTML = `
-      ${switcherHtml}
-      <div class="card dashboard-card" style="display:flex;justify-content:center;align-items:center;padding:24px 8px">
+    const ringCardHtml = membershipListOpen ? '' : `
+      <div class="card dashboard-card" style="display:flex;justify-content:center;align-items:center;min-height:calc(100vh - 210px);padding:32px 8px">
         <div style="position:relative;width:254px;height:254px;border-radius:50%;border:2px dashed rgba(212,175,55,0.55)">
           <button id="mCenterBtn" title="All Membership / Not Interested" style="position:absolute;top:50%;left:50%;width:92px;height:92px;border-radius:50%;border:3px solid var(--gold);background:linear-gradient(145deg,#3c0d1b,#6e1a33);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;z-index:3;animation:vtSpinCCW 28s linear infinite">
             <span style="font-size:21px;font-weight:800">${membershipActive.length}</span>
@@ -821,33 +819,37 @@ async function renderDashboard() {
           </div>
         </div>
       </div>
+    `;
+
+    document.getElementById('view-dashboard').innerHTML = `
+      ${switcherHtml}
+      ${ringCardHtml}
       <style>
         @keyframes vtSpinCCW { from { transform: translate(-50%,-50%) rotate(0deg); } to { transform: translate(-50%,-50%) rotate(-360deg); } }
         @keyframes vtOrbitCW { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
         .booking-card-Membership { border-left: 5px solid #4a148c; background: #f6f0ff; }
-
       </style>
       <div id="membershipDashList"></div>
     `;
 
-    document.getElementById('modeMakeupBtn').onclick = () => { monitorMode = 'makeup'; renderDashboard(); };
-    document.getElementById('modeMembershipBtn').onclick = () => { monitorMode = 'membership'; renderDashboard(); };
+    document.getElementById('modeMakeupBtn').onclick = () => { monitorMode = 'makeup'; membershipListOpen = false; renderDashboard(); };
+    document.getElementById('modeMembershipBtn').onclick = () => { monitorMode = 'membership'; membershipListOpen = false; renderDashboard(); };
+
     const focusMembershipCategory = async (filterKey) => {
       membershipFilter = filterKey;
       membershipListOpen = true;
+      renderDashboard();
+    };
+
+    if (!membershipListOpen) {
+      document.getElementById('mCenterBtn').onclick = () => focusMembershipCategory('ALL');
+      document.getElementById('mConfirmBtn').onclick = () => focusMembershipCategory('Green');
+      document.getElementById('mLikelyBtn').onclick = () => focusMembershipCategory('Red');
+      document.getElementById('mLessBtn').onclick = () => focusMembershipCategory('Yellow');
+    } else {
       await renderMembershipList('membershipDashList');
       const listEl = document.getElementById('membershipDashList');
       if (listEl) listEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    };
-    document.getElementById('mCenterBtn').onclick = () => focusMembershipCategory('ALL');
-    document.getElementById('mConfirmBtn').onclick = () => focusMembershipCategory('Green');
-    document.getElementById('mLikelyBtn').onclick = () => focusMembershipCategory('Red');
-    document.getElementById('mLessBtn').onclick = () => focusMembershipCategory('Yellow');
-    if (membershipListOpen) {
-      renderMembershipList('membershipDashList');
-    } else {
-      const listEl = document.getElementById('membershipDashList');
-      if (listEl) listEl.innerHTML = '';
     }
     return;
   }
