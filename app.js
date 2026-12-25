@@ -788,21 +788,21 @@ async function renderDashboard() {
     document.getElementById('view-dashboard').innerHTML = `
       ${switcherHtml}
       <div class="card dashboard-card" style="display:flex;justify-content:center;align-items:center;padding:24px 8px">
-        <div style="position:relative;width:300px;height:300px;border-radius:50%;border:2px dashed rgba(212,175,55,0.45)">
-          <button id="mCenterBtn" title="All Membership / Not Interested" style="position:absolute;top:50%;left:50%;width:110px;height:110px;border-radius:50%;border:3px solid var(--gold);background:linear-gradient(145deg,#3c0d1b,#6e1a33);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;z-index:3;animation:vtSpinCCW 28s linear infinite">
+        <div style="position:relative;width:340px;height:340px;border-radius:50%;border:2px dashed rgba(212,175,55,0.45)">
+          <button id="mCenterBtn" title="All Membership / Not Interested" style="position:absolute;top:50%;left:50%;width:102px;height:102px;border-radius:50%;border:3px solid var(--gold);background:linear-gradient(145deg,#3c0d1b,#6e1a33);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;z-index:3;animation:vtSpinCCW 28s linear infinite">
             <span style="font-size:22px;font-weight:800">${membershipActive.length}</span>
             <span style="font-size:10px;font-weight:700;text-transform:uppercase">Membership</span>
           </button>
           <div style="position:absolute;inset:0;border-radius:50%;animation:vtOrbitCW 34s linear infinite">
-            <button id="mConfirmBtn" style="position:absolute;top:4px;left:50%;transform:translateX(-50%);width:92px;height:92px;border-radius:50%;border:2px solid #fff;background:#1b7f4b;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
+            <button id="mConfirmBtn" style="position:absolute;top:2px;left:50%;transform:translateX(-50%);width:86px;height:86px;border-radius:50%;border:2px solid #fff;background:#1b7f4b;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
               <span style="font-size:19px;font-weight:800">${memConfirmed}</span>
               <span style="font-size:10px;font-weight:700">Confirmed</span>
             </button>
-            <button id="mLikelyBtn" style="position:absolute;bottom:24px;left:10px;width:92px;height:92px;border-radius:50%;border:2px solid #fff;background:#c62828;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
+            <button id="mLikelyBtn" style="position:absolute;bottom:22px;left:12px;width:86px;height:86px;border-radius:50%;border:2px solid #fff;background:#c62828;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
               <span style="font-size:19px;font-weight:800">${memLikely}</span>
               <span style="font-size:10px;font-weight:700">Likely</span>
             </button>
-            <button id="mLessBtn" style="position:absolute;bottom:24px;right:10px;width:92px;height:92px;border-radius:50%;border:2px solid #fff;background:#b26a00;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
+            <button id="mLessBtn" style="position:absolute;bottom:22px;right:12px;width:86px;height:86px;border-radius:50%;border:2px solid #fff;background:#b26a00;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
               <span style="font-size:19px;font-weight:800">${memLess}</span>
               <span style="font-size:10px;font-weight:700">Less Likely</span>
             </button>
@@ -813,7 +813,8 @@ async function renderDashboard() {
         @keyframes vtSpinCCW { from { transform: translate(-50%,-50%) rotate(0deg); } to { transform: translate(-50%,-50%) rotate(-360deg); } }
         @keyframes vtOrbitCW { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
         .booking-card-Membership { border-left: 5px solid #4a148c; background: #f6f0ff; }
-        .bottom-nav.pulled-up { transform: translateY(-28px); padding-bottom: 18px; transition: transform 0.25s ease, padding 0.25s ease; }
+        .bottom-nav { position: fixed; left: 0; right: 0; bottom: 0; transform: translateY(calc(100% - 14px)); transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1); z-index: 40; }
+        .bottom-nav.pulled-up { transform: translateY(0); padding-bottom: env(safe-area-inset-bottom, 6px); }
       </style>
       <div id="membershipDashList"></div>
     `;
@@ -1304,7 +1305,11 @@ function renderActive() {
 }
 
 document.querySelectorAll('nav.bottom-nav button').forEach(btn => {
-  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  btn.addEventListener('click', () => {
+    const nav = document.querySelector('nav.bottom-nav');
+    if (nav) nav.classList.add('pulled-up');
+    switchTab(btn.dataset.tab);
+  });
 });
 
 window.addEventListener('online', () => { updatePill('Syncing'); runSync(updatePill); });
