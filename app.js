@@ -8,8 +8,10 @@ const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'S
 
 let syncStatus = navigator.onLine ? 'Setup Required' : 'Offline';
 let activeTab = 'dashboard';
+let monitorMode = 'makeup'; // 'makeup' | 'membership'
 let bookingFilter = 'ALL'; // ALL | Green | Red | Yellow | Completed | NotInterested
 let bookingViewMode = 'full'; // 'full' | 'single' | 'hub'
+let membershipFilter = 'ALL'; // ALL | Green | Red | Yellow | NotInterested | Completed
 let calMonthDate = new Date();
 calMonthDate.setDate(1);
 let selectedCalDate = localTodayIso();
@@ -101,6 +103,8 @@ function sortByDateAsc(list) {
   );
 }
 
+function isMembershipRecord(b) { return b && b.service === 'Membership'; }
+function isMakeupRecord(b) { return !b || b.service !== 'Membership'; }
 function isCompletedBooking(b) { return b.stage === 'Completed'; }
 function isNotInterestedBooking(b) { return b.stage === 'Not Interested'; }
 function isConfirmedBooking(b) {
@@ -253,7 +257,6 @@ async function openNewBookingModal() {
       <select name="service" id="newBookingServiceSelect" required>
         <option value="Bridal booking">Bridal booking</option>
         <option value="Party makeup">Party makeup</option>
-        <option value="Membership">Membership</option>
         <option value="Others">Others</option>
       </select>
       <div id="newBookingDateWrap">
@@ -581,18 +584,252 @@ async function openBookingPopup(recordId) {
   }
 }
 
+
+async function openNewMembershipModal() {
+  const [bookings, owner] = await Promise.all([getAll('bookings'), isOwner()]);
+  if (!owner) {
+    alert('Unlock Owner Mode in Sync & Settings to create memberships.');
+    return;
+  }
+  const modal = document.getElementById('newBookingModal');
+  const body = document.getElementById('newBookingModalBody');
+  body.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <h3 style="margin:0">New Membership Customer</h3>
+      <button class="btn btn-sm btn-outline" id="closeNewMembershipBtn">Close</button>
+    </div>
+    <form id="newMembershipForm">
+      <input name="customer_name" placeholder="Customer name *" required />
+      <input name="phone" placeholder="Phone number *" required />
+      <label style="font-size:12px;color:var(--muted)">Follow-up Date *</label>
+      <input name="followup_date" type="date" value="${localTodayIso()}" required />
+      <input name="staff" placeholder="Staff member (Optional)" />
+      <div class="grid-2">
+        <div>
+          <label style="font-size:12px;color:var(--muted)">Stage</label>
+          <select name="stage">
+            <option value="New Enquiry">New Enquiry</option>
+            <option value="Booked">Booked</option>
+            <option value="Not Interested">Not Interested</option>
+            <option value="Completed">Completed</option>
+          </select>
+        </div>
+        <div>
+          <label style="font-size:12px;color:var(--muted)">Likelihood</label>
+          <select name="probability">
+            <option value="Green">Confirmed</option>
+            <option value="Red">Likely to book</option>
+            <option value="Yellow">Less likely to book</option>
+          </select>
+        </div>
+      </div>
+      <textarea name="notes" placeholder="Membership notes (Optional)"></textarea>
+      <button class="btn btn-gold" type="submit" style="width:100%;padding:11px">Save Membership</button>
+    </form>
+  `;
+  modal.classList.remove('hidden');
+  document.getElementById('closeNewMembershipBtn').onclick = () => modal.classList.add('hidden');
+  modal.onclick = e => { if (e.target === modal) modal.classList.add('hidden'); };
+
+  document.getElementById('newMembershipForm').onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const followupDate = String(fd.get('followup_date') || '').trim();
+    if (!followupDate) {
+      alert('Follow-up date is mandatory for membership customers.');
+      return;
+    }
+    const id = uuid();
+    const code = 'VT-MB-' + String(bookings.length + 1).padStart(5, '0');
+    const now = new Date().toISOString();
+    const record = {
+      record_id: id,
+      booking_code: code,
+      revision: 1,
+      customer_name: fd.get('customer_name'),
+      phone: fd.get('phone'),
+      customer_photo: '',
+      service: 'Membership',
+      date: '',
+      followup_date: followupDate,
+      start_time: '',
+      duration_min: '',
+      staff: fd.get('staff') || '',
+      stage: fd.get('stage'),
+      probability: fd.get('probability'),
+      notes: fd.get('notes') || '',
+      discussions: [],
+      photos: [],
+      created_at: now,
+      updated_at: now,
+      source: 'PWA',
+      is_deleted: false
+    };
+    await putRecord('bookings', record);
+    await queueOperation('bookings', id, 0, record);
+
+    const fuId = uuid();
+    const fuRecord = {
+      record_id: fuId,
+      revision: 1,
+      customer_name: record.customer_name,
+      phone: record.phone,
+      scheduled_date: followupDate,
+      scheduled_time: '11:00',
+      staff: record.staff || '',
+      status: 'Pending',
+      linked_booking_id: id,
+      notes: record.notes || 'Membership follow-up',
+      created_at: now,
+      updated_at: now,
+      is_deleted: false
+    };
+    await putRecord('followups', fuRecord);
+    await queueOperation('followups', fuId, 0, fuRecord);
+
+    modal.classList.add('hidden');
+    updatePill('Pending Sync');
+    await runSync(updatePill);
+    renderActive();
+  };
+}
+
+async function renderMembershipList(containerId) {
+  const [bookings, owner] = await Promise.all([getAll('bookings'), isOwner()]);
+  const allMem = bookings.filter(b => !b.is_deleted && b.stage !== 'Cancelled' && isMembershipRecord(b));
+
+  let filtered = allMem;
+  let heading = 'All Memberships / Not Interested';
+  if (membershipFilter === 'Green') { filtered = allMem.filter(isConfirmedBooking); heading = 'Membership — Confirmed'; }
+  else if (membershipFilter === 'Red') { filtered = allMem.filter(isLikelyBooking); heading = 'Membership — Likely to Book'; }
+  else if (membershipFilter === 'Yellow') { filtered = allMem.filter(isLessPossibleBooking); heading = 'Membership — Less Likely to Book'; }
+  else if (membershipFilter === 'NotInterested') { filtered = allMem.filter(isNotInterestedBooking); heading = 'Membership — Not Interested'; }
+  else if (membershipFilter === 'Completed') { filtered = allMem.filter(isCompletedBooking); heading = 'Membership — Completed'; }
+
+  const filterBar = `
+    <div class="card">
+      <div class="filter-bar">
+        <button class="filter-btn ${membershipFilter === 'ALL' ? 'active' : ''}" data-mf="ALL">All / Not Interested</button>
+        <button class="filter-btn ${membershipFilter === 'Green' ? 'active' : ''}" data-mf="Green">Confirmed</button>
+        <button class="filter-btn ${membershipFilter === 'Red' ? 'active' : ''}" data-mf="Red">Likely</button>
+        <button class="filter-btn ${membershipFilter === 'Yellow' ? 'active' : ''}" data-mf="Yellow">Less Likely</button>
+        <button class="filter-btn ${membershipFilter === 'NotInterested' ? 'active' : ''}" data-mf="NotInterested">Not Interested</button>
+        <button class="filter-btn ${membershipFilter === 'Completed' ? 'active' : ''}" data-mf="Completed">Completed</button>
+      </div>
+    </div>
+  `;
+
+  const topBar = `
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <h3 style="margin:0">${heading} (${filtered.length})</h3>
+      ${owner ? `<button class="btn btn-gold btn-sm" id="openNewMembershipBtn">+ New Membership</button>` : ''}
+    </div>
+  `;
+
+  const rowsHtml = filtered.map(b => `
+    <div class="card booking-card-Membership" style="cursor:pointer" data-open="${b.record_id}">
+      <strong>${b.customer_name} — Membership</strong>
+      <div style="font-size:13px;margin:4px 0">${b.booking_code || ''} • Follow-up: ${formatDateShort(b.followup_date)} • ${b.staff || 'Unassigned'}</div>
+      <div style="font-size:12px;opacity:0.85">Stage: ${b.stage || 'New Enquiry'} • No booking date</div>
+      <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap" onclick="event.stopPropagation()">
+        <a class="btn btn-sm btn-outline" href="tel:${b.phone}">Call</a>
+        <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone, `Hello ${b.customer_name}, following up on your Membership with THE VELVET TRESS.`)}">WhatsApp</a>
+        ${renderShiftButtons(b, owner)}
+      </div>
+    </div>`).join('') || '<div class="card">No membership records in this category.</div>';
+
+  const target = document.getElementById(containerId);
+  target.innerHTML = filterBar + topBar + rowsHtml;
+
+  target.querySelectorAll('[data-mf]').forEach(btn => {
+    btn.onclick = () => { membershipFilter = btn.dataset.mf; renderMembershipList(containerId); };
+  });
+  const newMemBtn = document.getElementById('openNewMembershipBtn');
+  if (newMemBtn) newMemBtn.onclick = openNewMembershipModal;
+  target.querySelectorAll('[data-open]').forEach(card => {
+    card.onclick = () => openBookingPopup(card.dataset.open);
+  });
+  target.querySelectorAll('[data-shift]').forEach(btn => {
+    btn.onclick = () => {
+      const [id, st, pr, lbl] = btn.dataset.shift.split('|');
+      updateBookingShift(id, st, pr, lbl);
+    };
+  });
+  target.querySelectorAll('[data-del]').forEach(btn => {
+    btn.onclick = () => deleteBooking(btn.dataset.del);
+  });
+}
+
 async function renderDashboard() {
   await autoCompletePastConfirmed();
   const [bookings, followups] = await Promise.all([getAll('bookings'), getAll('followups')]);
-  const active = bookings.filter(b => !b.is_deleted && b.stage !== 'Cancelled');
+  const active = bookings.filter(b => !b.is_deleted && b.stage !== 'Cancelled' && isMakeupRecord(b));
+  const makeupActive = active.filter(isMakeupRecord);
+  const membershipActive = active.filter(isMembershipRecord);
   const today = localTodayIso();
 
-  const confirmedCount = active.filter(isConfirmedBooking).length;
-  const likelyCount = active.filter(isLikelyBooking).length;
-  const lessCount = active.filter(isLessPossibleBooking).length;
+  const confirmedCount = makeupActive.filter(isConfirmedBooking).length;
+  const likelyCount = makeupActive.filter(isLikelyBooking).length;
+  const lessCount = makeupActive.filter(isLessPossibleBooking).length;
   const dueFollowCount = followups.filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && String(f.scheduled_date || '') === today).length;
 
+  const memConfirmed = membershipActive.filter(isConfirmedBooking).length;
+  const memLikely = membershipActive.filter(isLikelyBooking).length;
+  const memLess = membershipActive.filter(isLessPossibleBooking).length;
+
+  const switcherHtml = `
+    <div style="display:flex;gap:8px;margin-bottom:12px">
+      <button class="btn ${monitorMode === 'makeup' ? 'btn-gold' : 'btn-outline'}" style="flex:1" id="modeMakeupBtn">Makeup Monitoring</button>
+      <button class="btn ${monitorMode === 'membership' ? 'btn-gold' : 'btn-outline'}" style="flex:1" id="modeMembershipBtn">Membership Monitoring</button>
+    </div>
+  `;
+
+  if (monitorMode === 'membership') {
+    document.getElementById('view-dashboard').innerHTML = `
+      ${switcherHtml}
+      <div class="card dashboard-card" style="display:flex;justify-content:center;align-items:center;padding:24px 8px">
+        <div style="position:relative;width:300px;height:300px;border-radius:50%;border:2px dashed rgba(212,175,55,0.45)">
+          <button id="mCenterBtn" title="All Membership / Not Interested" style="position:absolute;top:50%;left:50%;width:110px;height:110px;border-radius:50%;border:3px solid var(--gold);background:linear-gradient(145deg,#3c0d1b,#6e1a33);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;z-index:3;animation:vtSpinCCW 28s linear infinite">
+            <span style="font-size:22px;font-weight:800">${membershipActive.length}</span>
+            <span style="font-size:10px;font-weight:700;text-transform:uppercase">Membership</span>
+          </button>
+          <div style="position:absolute;inset:0;border-radius:50%;animation:vtOrbitCW 34s linear infinite">
+            <button id="mConfirmBtn" style="position:absolute;top:4px;left:50%;transform:translateX(-50%);width:92px;height:92px;border-radius:50%;border:2px solid #fff;background:#1b7f4b;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
+              <span style="font-size:19px;font-weight:800">${memConfirmed}</span>
+              <span style="font-size:10px;font-weight:700">Confirmed</span>
+            </button>
+            <button id="mLikelyBtn" style="position:absolute;bottom:24px;left:10px;width:92px;height:92px;border-radius:50%;border:2px solid #fff;background:#c62828;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
+              <span style="font-size:19px;font-weight:800">${memLikely}</span>
+              <span style="font-size:10px;font-weight:700">Likely</span>
+            </button>
+            <button id="mLessBtn" style="position:absolute;bottom:24px;right:10px;width:92px;height:92px;border-radius:50%;border:2px solid #fff;background:#b26a00;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
+              <span style="font-size:19px;font-weight:800">${memLess}</span>
+              <span style="font-size:10px;font-weight:700">Less Likely</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <style>
+        @keyframes vtSpinCCW { from { transform: translate(-50%,-50%) rotate(0deg); } to { transform: translate(-50%,-50%) rotate(-360deg); } }
+        @keyframes vtOrbitCW { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .booking-card-Membership { border-left: 5px solid #4a148c; background: #f6f0ff; }
+        .bottom-nav.pulled-up { transform: translateY(-28px); padding-bottom: 18px; transition: transform 0.25s ease, padding 0.25s ease; }
+      </style>
+      <div id="membershipDashList"></div>
+    `;
+
+    document.getElementById('modeMakeupBtn').onclick = () => { monitorMode = 'makeup'; renderDashboard(); };
+    document.getElementById('modeMembershipBtn').onclick = () => { monitorMode = 'membership'; renderDashboard(); };
+    document.getElementById('mCenterBtn').onclick = () => { membershipFilter = 'ALL'; renderMembershipList('membershipDashList'); };
+    document.getElementById('mConfirmBtn').onclick = () => { membershipFilter = 'Green'; renderMembershipList('membershipDashList'); };
+    document.getElementById('mLikelyBtn').onclick = () => { membershipFilter = 'Red'; renderMembershipList('membershipDashList'); };
+    document.getElementById('mLessBtn').onclick = () => { membershipFilter = 'Yellow'; renderMembershipList('membershipDashList'); };
+    renderMembershipList('membershipDashList');
+    return;
+  }
+
   document.getElementById('view-dashboard').innerHTML = `
+    ${switcherHtml}
     <div class="card dashboard-card">
       <div class="circle-ring">
         <button class="circle-center-logo" id="cLogoCompleted" title="View All / Completed / Not Interested">
@@ -611,7 +848,7 @@ async function renderDashboard() {
           <span class="label">Less Possible</span>
         </button>
         <button class="circle-btn c-calendar pos-3" id="cCalendar">
-          <span class="count">${active.length}</span>
+          <span class="count">${makeupActive.length}</span>
           <span class="label">Calendar</span>
         </button>
         <button class="circle-btn c-followup pos-4" id="cFollowup">
@@ -622,13 +859,14 @@ async function renderDashboard() {
     </div>
   `;
 
-  // Center logo opens All / Completed / Not Interested hub filter view
+  document.getElementById('modeMakeupBtn').onclick = () => { monitorMode = 'makeup'; renderDashboard(); };
+  document.getElementById('modeMembershipBtn').onclick = () => { monitorMode = 'membership'; renderDashboard(); };
+
   document.getElementById('cLogoCompleted').onclick = () => {
     bookingFilter = 'ALL';
     bookingViewMode = 'hub';
     switchTab('bookings', false);
   };
-  // Orbiting circular tabs open strictly their own category only
   document.getElementById('cConfirm').onclick = () => {
     bookingFilter = 'Green';
     bookingViewMode = 'single';
@@ -1079,7 +1317,25 @@ window.addEventListener('offline', () => updatePill('Offline'));
     const storage = await requestPersistentStorage();
     if (!storage.persisted) showBanner('Note: Persistent storage not granted. Install via Share -> Add to Home Screen.');
   } catch (_) {}
+
+function initBottomNavPullUp() {
+  const nav = document.querySelector('nav.bottom-nav');
+  if (!nav) return;
+  let startY = null;
+  nav.addEventListener('touchstart', e => {
+    startY = e.touches[0].clientY;
+  }, { passive: true });
+  nav.addEventListener('touchmove', e => {
+    if (startY === null) return;
+    const dy = startY - e.touches[0].clientY;
+    if (dy > 16) nav.classList.add('pulled-up');
+    else if (dy < -16) nav.classList.remove('pulled-up');
+  }, { passive: true });
+  nav.addEventListener('touchend', () => { startY = null; }, { passive: true });
+}
+
   initIdleWatcher();
+  initBottomNavPullUp();
   await autoCompletePastConfirmed();
   switchTab('dashboard');
   runSync(updatePill);
