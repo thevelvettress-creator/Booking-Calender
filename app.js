@@ -449,7 +449,7 @@ async function openBookingPopup(recordId) {
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
       <a class="btn btn-sm btn-outline" href="tel:${b.phone}">Call</a>
-      <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone, `Hello ${b.customer_name}, regarding your ${b.service} appointment at THE VELVET TRESS on ${formatDateShort(b.date)}.`)}">WhatsApp</a>
+      <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone, `Hello ${b.customer_name}, regarding your ${b.service}${b.date ? ' appointment at THE VELVET TRESS on ' + formatDateShort(b.date) : ' with THE VELVET TRESS'}.`)}">WhatsApp</a>
       ${renderShiftButtons(b, owner)}
     </div>
     ${isCompletedBooking(b) ? `
@@ -788,22 +788,22 @@ async function renderDashboard() {
     document.getElementById('view-dashboard').innerHTML = `
       ${switcherHtml}
       <div class="card dashboard-card" style="display:flex;justify-content:center;align-items:center;padding:24px 8px">
-        <div style="position:relative;width:340px;height:340px;border-radius:50%;border:2px dashed rgba(212,175,55,0.45)">
-          <button id="mCenterBtn" title="All Membership / Not Interested" style="position:absolute;top:50%;left:50%;width:102px;height:102px;border-radius:50%;border:3px solid var(--gold);background:linear-gradient(145deg,#3c0d1b,#6e1a33);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;z-index:3;animation:vtSpinCCW 28s linear infinite">
-            <span style="font-size:22px;font-weight:800">${membershipActive.length}</span>
+        <div style="position:relative;width:254px;height:254px;border-radius:50%;border:2px dashed rgba(212,175,55,0.55)">
+          <button id="mCenterBtn" title="All Membership / Not Interested" style="position:absolute;top:50%;left:50%;width:92px;height:92px;border-radius:50%;border:3px solid var(--gold);background:linear-gradient(145deg,#3c0d1b,#6e1a33);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;z-index:3;animation:vtSpinCCW 28s linear infinite">
+            <span style="font-size:21px;font-weight:800">${membershipActive.length}</span>
             <span style="font-size:10px;font-weight:700;text-transform:uppercase">Membership</span>
           </button>
           <div style="position:absolute;inset:0;border-radius:50%;animation:vtOrbitCW 34s linear infinite">
-            <button id="mConfirmBtn" style="position:absolute;top:-43px;left:50%;transform:translateX(-50%);width:86px;height:86px;border-radius:50%;border:2px solid #fff;background:#1b7f4b;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
-              <span style="font-size:19px;font-weight:800">${memConfirmed}</span>
+            <button id="mConfirmBtn" style="position:absolute;top:-39px;left:50%;transform:translateX(-50%);width:78px;height:78px;border-radius:50%;border:2px solid #fff;background:#1b7f4b;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
+              <span style="font-size:18px;font-weight:800">${memConfirmed}</span>
               <span style="font-size:10px;font-weight:700">Confirmed</span>
             </button>
-            <button id="mLikelyBtn" style="position:absolute;bottom:-10px;left:-4px;width:86px;height:86px;border-radius:50%;border:2px solid #fff;background:#c62828;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
-              <span style="font-size:19px;font-weight:800">${memLikely}</span>
+            <button id="mLikelyBtn" style="position:absolute;bottom:6px;left:-14px;width:78px;height:78px;border-radius:50%;border:2px solid #fff;background:#c62828;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
+              <span style="font-size:18px;font-weight:800">${memLikely}</span>
               <span style="font-size:10px;font-weight:700">Likely</span>
             </button>
-            <button id="mLessBtn" style="position:absolute;bottom:-10px;right:-4px;width:86px;height:86px;border-radius:50%;border:2px solid #fff;background:#b26a00;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
-              <span style="font-size:19px;font-weight:800">${memLess}</span>
+            <button id="mLessBtn" style="position:absolute;bottom:6px;right:-14px;width:78px;height:78px;border-radius:50%;border:2px solid #fff;background:#b26a00;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer">
+              <span style="font-size:18px;font-weight:800">${memLess}</span>
               <span style="font-size:10px;font-weight:700">Less Likely</span>
             </button>
           </div>
@@ -820,10 +820,16 @@ async function renderDashboard() {
 
     document.getElementById('modeMakeupBtn').onclick = () => { monitorMode = 'makeup'; renderDashboard(); };
     document.getElementById('modeMembershipBtn').onclick = () => { monitorMode = 'membership'; renderDashboard(); };
-    document.getElementById('mCenterBtn').onclick = () => { membershipFilter = 'ALL'; renderMembershipList('membershipDashList'); };
-    document.getElementById('mConfirmBtn').onclick = () => { membershipFilter = 'Green'; renderMembershipList('membershipDashList'); };
-    document.getElementById('mLikelyBtn').onclick = () => { membershipFilter = 'Red'; renderMembershipList('membershipDashList'); };
-    document.getElementById('mLessBtn').onclick = () => { membershipFilter = 'Yellow'; renderMembershipList('membershipDashList'); };
+    const focusMembershipCategory = async (filterKey) => {
+      membershipFilter = filterKey;
+      await renderMembershipList('membershipDashList');
+      const listEl = document.getElementById('membershipDashList');
+      if (listEl) listEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    document.getElementById('mCenterBtn').onclick = () => focusMembershipCategory('ALL');
+    document.getElementById('mConfirmBtn').onclick = () => focusMembershipCategory('Green');
+    document.getElementById('mLikelyBtn').onclick = () => focusMembershipCategory('Red');
+    document.getElementById('mLessBtn').onclick = () => focusMembershipCategory('Yellow');
     renderMembershipList('membershipDashList');
     return;
   }
