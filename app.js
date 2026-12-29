@@ -104,7 +104,29 @@ function sortByDateAsc(list) {
   );
 }
 
-function isMembershipRecord(b) { return b && b.service === 'Membership'; }
+function isMembershipRecord(b) { return b && String(b.service || '').trim().toLowerCase() === 'membership'; }
+function normProb(b) { return String(b && b.probability || '').trim().toLowerCase(); }
+function normStage(b) { return String(b && b.stage || '').trim().toLowerCase(); }
+function isActiveMembershipCandidate(b) {
+  const st = normStage(b);
+  return st !== 'completed' && st !== 'not interested' && st !== 'cancelled';
+}
+function isMembershipConfirmed(b) {
+  if (!isActiveMembershipCandidate(b)) return false;
+  const p = normProb(b);
+  const st = normStage(b);
+  return st === 'booked' || st === 'confirmed' || p === 'green' || p === 'confirmed';
+}
+function isMembershipLikely(b) {
+  if (!isActiveMembershipCandidate(b) || isMembershipConfirmed(b)) return false;
+  const p = normProb(b);
+  return p === 'red' || p === 'likely' || p === 'likely to book' || p === 'likely to confirm';
+}
+function isMembershipLessLikely(b) {
+  if (!isActiveMembershipCandidate(b) || isMembershipConfirmed(b) || isMembershipLikely(b)) return false;
+  const p = normProb(b);
+  return p === 'yellow' || p === 'less likely' || p === 'less possible' || p === 'less likely to book';
+}
 function isMakeupRecord(b) { return !b || b.service !== 'Membership'; }
 function isCompletedBooking(b) { return b.stage === 'Completed'; }
 function isNotInterestedBooking(b) { return b.stage === 'Not Interested'; }
@@ -719,9 +741,9 @@ async function renderMembershipList(containerId) {
 
   let filtered = allMem;
   let heading = 'All Memberships / Not Interested';
-  if (membershipFilter === 'Green') { filtered = allMem.filter(isConfirmedBooking); heading = 'Membership — Confirmed'; }
-  else if (membershipFilter === 'Red') { filtered = allMem.filter(isLikelyBooking); heading = 'Membership — Likely to Book'; }
-  else if (membershipFilter === 'Yellow') { filtered = allMem.filter(isLessPossibleBooking); heading = 'Membership — Less Likely to Book'; }
+  if (membershipFilter === 'Green') { filtered = allMem.filter(isMembershipConfirmed); heading = 'Membership — Confirmed'; }
+  else if (membershipFilter === 'Red') { filtered = allMem.filter(isMembershipLikely); heading = 'Membership — Likely to Book'; }
+  else if (membershipFilter === 'Yellow') { filtered = allMem.filter(isMembershipLessLikely); heading = 'Membership — Less Likely to Book'; }
   else if (membershipFilter === 'NotInterested') { filtered = allMem.filter(isNotInterestedBooking); heading = 'Membership — Not Interested'; }
   else if (membershipFilter === 'Completed') { filtered = allMem.filter(isCompletedBooking); heading = 'Membership — Completed'; }
 
@@ -802,9 +824,9 @@ async function renderDashboard() {
   const lessCount = makeupActive.filter(isLessPossibleBooking).length;
   const dueFollowCount = followups.filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && (!f.scheduled_date || String(f.scheduled_date || '') <= today)).length;
 
-  const memConfirmed = membershipActive.filter(isConfirmedBooking).length;
-  const memLikely = membershipActive.filter(isLikelyBooking).length;
-  const memLess = membershipActive.filter(isLessPossibleBooking).length;
+  const memConfirmed = membershipActive.filter(isMembershipConfirmed).length;
+  const memLikely = membershipActive.filter(isMembershipLikely).length;
+  const memLess = membershipActive.filter(isMembershipLessLikely).length;
 
   const switcherHtml = `
     <div style="display:flex;gap:8px;margin-bottom:12px">
@@ -1380,7 +1402,8 @@ function renderActive() {
 }
 
 document.querySelectorAll('nav.bottom-nav button').forEach(btn => {
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', e => {
+    e.stopPropagation();
     const nav = document.querySelector('nav.bottom-nav');
     if (nav) nav.classList.add('pulled-up');
     switchTab(btn.dataset.tab);
@@ -1435,16 +1458,24 @@ function initBottomNavPullUp() {
   const nav = document.querySelector('nav.bottom-nav');
   if (!nav) return;
   let startY = null;
+  let moved = false;
   nav.addEventListener('touchstart', e => {
     startY = e.touches[0].clientY;
+    moved = false;
   }, { passive: true });
   nav.addEventListener('touchmove', e => {
     if (startY === null) return;
     const dy = startY - e.touches[0].clientY;
+    if (Math.abs(dy) > 12) moved = true;
     if (dy > 16) nav.classList.add('pulled-up');
     else if (dy < -16) nav.classList.remove('pulled-up');
   }, { passive: true });
   nav.addEventListener('touchend', () => { startY = null; }, { passive: true });
+  nav.addEventListener('click', e => {
+    if (moved) { moved = false; return; }
+    if (e.target.closest('button')) return;
+    nav.classList.toggle('pulled-up');
+  });
 }
 
   initIdleWatcher();
