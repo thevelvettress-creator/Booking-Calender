@@ -557,6 +557,24 @@ async function openBookingPopup(recordId) {
       await queueOperation('bookings', b.record_id, baseRev, updatedBooking);
 
       if (fuDate) {
+        if (fuDate === today) {
+          const keepToday = window.confirm('The selected follow-up date is today. Do you still want it to appear in Today\'s Follow-ups?');
+          if (!keepToday) return;
+        }
+        // Mark any older Pending follow-ups for this booking on or before today as Rescheduled
+        const existingPending = followups.filter(f =>
+          !f.is_deleted &&
+          f.linked_booking_id === b.record_id &&
+          !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') &&
+          String(f.scheduled_date || '') <= today
+        );
+        for (const oldFu of existingPending) {
+          const oldRev = Number(oldFu.revision) || 1;
+          const oldUpdated = { ...oldFu, status: 'Rescheduled', updated_at: now, revision: oldRev + 1 };
+          await putRecord('followups', oldUpdated);
+          await queueOperation('followups', oldFu.record_id, oldRev, oldUpdated);
+        }
+
         const fuId = uuid();
         const fuRecord = {
           record_id: fuId,
@@ -782,7 +800,7 @@ async function renderDashboard() {
   const confirmedCount = makeupActive.filter(isConfirmedBooking).length;
   const likelyCount = makeupActive.filter(isLikelyBooking).length;
   const lessCount = makeupActive.filter(isLessPossibleBooking).length;
-  const dueFollowCount = followups.filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && String(f.scheduled_date || '') === today).length;
+  const dueFollowCount = followups.filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && (!f.scheduled_date || String(f.scheduled_date || '') <= today)).length;
 
   const memConfirmed = membershipActive.filter(isConfirmedBooking).length;
   const memLikely = membershipActive.filter(isLikelyBooking).length;
@@ -1094,17 +1112,21 @@ async function renderFollowups() {
   const today = localTodayIso();
 
   const list = followups
-    .filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && String(f.scheduled_date || '') === today)
+    .filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && (!f.scheduled_date || String(f.scheduled_date || '') <= today))
     .sort((a, b) => String(a.scheduled_date || '').localeCompare(String(b.scheduled_date || '')));
 
   const cards = list.map(f => {
     const linkedBooking = bookings.find(b => b.record_id === f.linked_booking_id);
     const openId = linkedBooking ? linkedBooking.record_id : '';
+    const isOverdue = f.scheduled_date && String(f.scheduled_date) < today;
+    const badgeHtml = isOverdue
+      ? `<span class="badge prob-Red">Overdue</span>`
+      : `<span class="badge prob-Yellow">Today</span>`;
     return `
       <div class="card" ${openId ? `style="cursor:pointer" data-open-booking="${openId}"` : ''}>
         <div style="display:flex;justify-content:space-between;align-items:center">
           <strong>${f.customer_name}</strong>
-          <span class="badge prob-Yellow">Today</span>
+          ${badgeHtml}
         </div>
         <div style="font-size:13px;margin:4px 0">Follow-up: ${formatDateShort(f.scheduled_date)} • Phone: ${f.phone || '-'}</div>
         ${linkedBooking ? `<div style="font-size:12px;color:var(--muted)">Booking Date: ${formatDateShort(linkedBooking.date)} • ${linkedBooking.service || ''}</div>` : ''}
@@ -1127,7 +1149,7 @@ async function renderFollowups() {
   }).join('') || '<div class="card">No follow-ups scheduled for today.</div>';
 
   document.getElementById('view-followups').innerHTML = `
-    <div class="card"><h3 style="margin:0">Today's Follow-ups (${list.length})</h3></div>
+    <div class="card"><h3 style="margin:0">Follow-ups — Today & Overdue (${list.length})</h3></div>
     ${cards}`;
 
   document.querySelectorAll('#view-followups [data-open-booking]').forEach(card => {
@@ -1165,11 +1187,36 @@ async function renderFollowups() {
       if (!fu) return;
       const nextDate = document.getElementById('nextDate-' + id).value;
       const nextNote = document.getElementById('nextNote-' + id).value;
+      if (!nextDate) {
+        alert('Please select a follow-up date.');
+        return;
+      }
+      if (nextDate === today) {
+        const keepToday = window.confirm('The selected follow-up date is today. Do you still want it to appear in Today\'s Follow-ups?');
+        if (!keepToday) return;
+      }
       const now = new Date().toISOString();
       const baseRev = Number(fu.revision) || 1;
       const oldUpdated = { ...fu, status: 'Rescheduled', updated_at: now, revision: baseRev + 1 };
       await putRecord('followups', oldUpdated);
       await queueOperation('followups', id, baseRev, oldUpdated);
+
+      // Also mark any duplicate Pending follow-ups for the same linked_booking_id on or before today as Rescheduled
+      if (fu.linked_booking_id) {
+        const dupes = followups.filter(x =>
+          x.record_id !== id &&
+          !x.is_deleted &&
+          x.linked_booking_id === fu.linked_booking_id &&
+          !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(x.status || '') &&
+          String(x.scheduled_date || '') <= today
+        );
+        for (const d of dupes) {
+          const dRev = Number(d.revision) || 1;
+          const dUpdated = { ...d, status: 'Rescheduled', updated_at: now, revision: dRev + 1 };
+          await putRecord('followups', dUpdated);
+          await queueOperation('followups', d.record_id, dRev, dUpdated);
+        }
+      }
 
       const newId = uuid();
       const newFu = {
