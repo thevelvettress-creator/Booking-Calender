@@ -814,9 +814,9 @@ async function renderMembershipList(containerId) {
 async function renderDashboard() {
   await autoCompletePastConfirmed();
   const [bookings, followups] = await Promise.all([getAll('bookings'), getAll('followups')]);
-  const active = bookings.filter(b => !b.is_deleted && b.stage !== 'Cancelled' && isMakeupRecord(b));
-  const makeupActive = active.filter(isMakeupRecord);
-  const membershipActive = active.filter(isMembershipRecord);
+  const allActive = bookings.filter(b => !b.is_deleted && String(b.stage || '').trim().toLowerCase() !== 'cancelled');
+  const makeupActive = allActive.filter(isMakeupRecord);
+  const membershipActive = allActive.filter(isMembershipRecord);
   const today = localTodayIso();
 
   const confirmedCount = makeupActive.filter(isConfirmedBooking).length;
@@ -837,10 +837,10 @@ async function renderDashboard() {
 
   if (monitorMode === 'membership') {
     const ringCardHtml = membershipListOpen ? '' : `
-      <div class="card dashboard-card" style="display:flex;justify-content:center;align-items:center;min-height:calc(100vh - 210px);padding:32px 8px">
+      <div class="card dashboard-card" style="display:flex;justify-content:center;align-items:center;padding:56px 8px 64px">
         <div style="position:relative;width:254px;height:254px;border-radius:50%;border:2px dashed rgba(212,175,55,0.55)">
-          <button id="mCenterBtn" title="All Membership / Not Interested" style="position:absolute;top:50%;left:50%;width:92px;height:92px;border-radius:50%;border:3px solid var(--gold);background:linear-gradient(145deg,#3c0d1b,#6e1a33);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;z-index:3;animation:vtSpinCCW 28s linear infinite">
-            <span style="font-size:21px;font-weight:800">${membershipActive.length}</span>
+          <button id="mCenterBtn" title="All Membership / Not Interested" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:96px;height:96px;border-radius:50%;border:3px solid var(--gold);background:linear-gradient(145deg,#3c0d1b,#6e1a33);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;z-index:3">
+            <span style="font-size:22px;font-weight:800">${membershipActive.length}</span>
             <span style="font-size:10px;font-weight:700;text-transform:uppercase">Membership</span>
           </button>
           <div style="position:absolute;inset:0;border-radius:50%;animation:vtOrbitCW 34s linear infinite">
@@ -1405,7 +1405,7 @@ document.querySelectorAll('nav.bottom-nav button').forEach(btn => {
   btn.addEventListener('click', e => {
     e.stopPropagation();
     const nav = document.querySelector('nav.bottom-nav');
-    if (nav) nav.classList.add('pulled-up');
+    if (nav) nav.classList.remove('collapsed');
     switchTab(btn.dataset.tab);
   });
 });
@@ -1427,28 +1427,34 @@ function injectGlobalNavStyles() {
   const st = document.createElement('style');
   st.id = 'vtGlobalNavStyle';
   st.textContent = `
+    main {
+      padding-bottom: calc(96px + env(safe-area-inset-bottom, 12px));
+    }
     nav.bottom-nav {
       position: fixed;
       left: 0;
       right: 0;
       bottom: 0;
-      transform: translateY(calc(100% - 34px));
+      transform: translateY(0);
       transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
-      z-index: 40;
-      padding-bottom: env(safe-area-inset-bottom, 4px);
+      z-index: 50;
+      padding-top: 10px;
+      padding-bottom: max(env(safe-area-inset-bottom, 10px), 10px);
     }
     nav.bottom-nav::before {
       content: '';
-      display: block;
-      grid-column: 1 / -1;
-      width: 46px;
-      height: 5px;
+      position: absolute;
+      top: 4px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 44px;
+      height: 4px;
       border-radius: 999px;
-      background: rgba(212, 175, 55, 0.75);
-      margin: 2px auto 6px;
+      background: rgba(212, 175, 55, 0.8);
+      pointer-events: none;
     }
-    nav.bottom-nav.pulled-up {
-      transform: translateY(0);
+    nav.bottom-nav.collapsed {
+      transform: translateY(calc(100% - 26px));
     }
   `;
   document.head.appendChild(st);
@@ -1467,14 +1473,14 @@ function initBottomNavPullUp() {
     if (startY === null) return;
     const dy = startY - e.touches[0].clientY;
     if (Math.abs(dy) > 12) moved = true;
-    if (dy > 16) nav.classList.add('pulled-up');
-    else if (dy < -16) nav.classList.remove('pulled-up');
+    if (dy > 16) nav.classList.remove('collapsed');
+    else if (dy < -16) nav.classList.add('collapsed');
   }, { passive: true });
   nav.addEventListener('touchend', () => { startY = null; }, { passive: true });
   nav.addEventListener('click', e => {
     if (moved) { moved = false; return; }
     if (e.target.closest('button')) return;
-    nav.classList.toggle('pulled-up');
+    nav.classList.toggle('collapsed');
   });
 }
 
