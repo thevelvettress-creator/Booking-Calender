@@ -891,7 +891,25 @@ async function renderDashboard() {
   const confirmedCount = makeupActive.filter(isConfirmedBooking).length;
   const likelyCount = makeupActive.filter(isLikelyBooking).length;
   const lessCount = makeupActive.filter(isLessPossibleBooking).length;
-  const dueFollowCount = followups.filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && (!f.scheduled_date || String(f.scheduled_date || '') <= today)).length;
+  const dueFollowActive = followups.filter(f => {
+    if (f.is_deleted) return false;
+    if (['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '')) return false;
+    if (f.scheduled_date && String(f.scheduled_date || '') > today) return false;
+    if (f.linked_booking_id) {
+      const lb = bookings.find(b => b.record_id === f.linked_booking_id);
+      if (lb && (lb.is_deleted || String(lb.stage || '').trim().toLowerCase() === 'cancelled')) return false;
+    }
+    return true;
+  });
+  const dueFollowDedup = new Map();
+  for (const f of dueFollowActive) {
+    const key = f.linked_booking_id || normalizePhone(f.phone) || f.record_id;
+    const prev = dueFollowDedup.get(key);
+    if (!prev || String(f.scheduled_date || '') >= String(prev.scheduled_date || '')) {
+      dueFollowDedup.set(key, f);
+    }
+  }
+  const dueFollowCount = dueFollowDedup.size;
 
   const memConfirmed = membershipActive.filter(isMembershipConfirmed).length;
   const memLikely = membershipActive.filter(isMembershipLikely).length;
