@@ -50,8 +50,12 @@ function updatePill(status) {
   if (pill) pill.textContent = status;
 }
 
+function normalizePhone(phone) {
+  return String(phone || '').replace(/\D/g, '');
+}
+
 function waLink(phone, text) {
-  const digits = String(phone || '').replace(/\D/g, '');
+  const digits = normalizePhone(phone);
   const intl = digits.length === 10 ? '91' + digits : digits;
   return `https://wa.me/${intl}?text=${encodeURIComponent(text)}`;
 }
@@ -368,11 +372,25 @@ async function openNewBookingModal() {
       alert('Follow-up date is mandatory for all bookings.');
       return;
     }
+    const phoneNorm = normalizePhone(fd.get('phone'));
+    const bookingDate = isMembership ? '' : (fd.get('date') || '');
+    const isDuplicate = bookings.some(x => {
+      if (x.is_deleted || String(x.stage || '').trim().toLowerCase() === 'cancelled') return false;
+      const xPhone = normalizePhone(x.phone);
+      if (!phoneNorm || xPhone !== phoneNorm) return false;
+      if (isMembership) return isMembershipRecord(x);
+      return !isMembershipRecord(x) && String(x.date || '') === String(bookingDate);
+    });
+    if (isDuplicate) {
+      alert(isMembership
+        ? 'A Membership record with this mobile number already exists.'
+        : 'A Makeup booking with this mobile number and booking date already exists.');
+      return;
+    }
     const id = uuid();
     const code = 'VT-BK-' + String(bookings.length + 1).padStart(5, '0');
     const now = new Date().toISOString();
     const durVal = fd.get('duration_min');
-    const bookingDate = isMembership ? '' : (fd.get('date') || '');
     const record = {
       record_id: id,
       booking_code: code,
@@ -583,12 +601,12 @@ async function openBookingPopup(recordId) {
           const keepToday = window.confirm('The selected follow-up date is today. Do you still want it to appear in Today\'s Follow-ups?');
           if (!keepToday) return;
         }
-        // Mark any older Pending follow-ups for this booking on or before today as Rescheduled
+        // Mark ALL older Pending follow-ups for this booking OR matching normalized phone as Rescheduled
+        const bPhoneNorm = normalizePhone(b.phone);
         const existingPending = followups.filter(f =>
           !f.is_deleted &&
-          f.linked_booking_id === b.record_id &&
           !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') &&
-          String(f.scheduled_date || '') <= today
+          (f.linked_booking_id === b.record_id || (bPhoneNorm && normalizePhone(f.phone) === bPhoneNorm))
         );
         for (const oldFu of existingPending) {
           const oldRev = Number(oldFu.revision) || 1;
@@ -619,7 +637,7 @@ async function openBookingPopup(recordId) {
 
       updatePill('Pending Sync');
       await runSync(updatePill);
-      openBookingPopup(b.record_id);
+      modal.classList.add('hidden');
       renderActive();
     };
   }
@@ -678,6 +696,18 @@ async function openNewMembershipModal() {
     const followupDate = String(fd.get('followup_date') || '').trim();
     if (!followupDate) {
       alert('Follow-up date is mandatory for membership customers.');
+      return;
+    }
+    const phoneNorm = normalizePhone(fd.get('phone'));
+    const isDuplicateMem = bookings.some(x =>
+      !x.is_deleted &&
+      String(x.stage || '').trim().toLowerCase() !== 'cancelled' &&
+      isMembershipRecord(x) &&
+      phoneNorm &&
+      normalizePhone(x.phone) === phoneNorm
+    );
+    if (isDuplicateMem) {
+      alert('A Membership record with this mobile number already exists.');
       return;
     }
     const id = uuid();
@@ -1133,13 +1163,56 @@ async function renderFollowups() {
   const [followups, bookings, owner] = await Promise.all([getAll('followups'), getAll('bookings'), isOwner()]);
   const today = localTodayIso();
 
-  const list = followups
-    .filter(f => !f.is_deleted && !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') && (!f.scheduled_date || String(f.scheduled_date || '') <= today))
-    .sort((a, b) => String(a.scheduled_date || '').localeCompare(String(b.scheduled_date || '')));
+  const activeDue = followups.filter(f =>
+    !f.is_deleted &&
+    !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') &&
+    (!f.scheduled_date || String(f.scheduled_date || '') <= today)
+  );
 
-  const cards = list.map(f => {
-    const linkedBooking = bookings.find(b => b.record_id === f.linked_booking_id);
-    const openId = linkedBooking ? linkedBooking.record_id : '';
+  // Deduplicate by linked_booking_id or normalized phone, keeping the latest scheduled_date
+  const dedupMap = new Map();
+  for (const f of activeDue) {
+    const key = f.linked_booking_id || normalizePhone(f.phone) || f.record_id;
+    const prev = dedupMap.get(key);
+    if (!prev || String(f.scheduled_date || '') >= String(prev.scheduled_date || '')) {
+      dedupMap.set(key, f);
+    }
+  }
+  const uniqueList = Array.from(dedupMap.values());
+
+  const makeupItems = [];
+  const membershipItems = [];
+  for (const f of uniqueList) {
+    const linkedBooking = bookings.find(b => b.record_id === f.linked_booking_id) ||
+      bookings.find(b => !b.is_deleted && normalizePhone(b.phone) && normalizePhone(b.phone) === normalizePhone(f.phone));
+    if (linkedBooking && isMembershipRecord(linkedBooking)) {
+      membershipItems.push({ f, b: linkedBooking });
+    } else {
+      makeupItems.push({ f, b: linkedBooking || null });
+    }
+  }
+
+  // Makeup Booking: sorted ascending by booking date
+  makeupItems.sort((x, y) =>
+    String((x.b && x.b.date) || '9999-12-31').localeCompare(String((y.b && y.b.date) || '9999-12-31')) ||
+    String(x.f.scheduled_date || '').localeCompare(String(y.f.scheduled_date || ''))
+  );
+
+  // Membership: sorted by likelihood priority (Confirmed -> Likely -> Less Likely -> Other)
+  const memRank = (b) => {
+    if (!b) return 3;
+    if (isMembershipConfirmed(b)) return 0;
+    if (isMembershipLikely(b)) return 1;
+    if (isMembershipLessLikely(b)) return 2;
+    return 3;
+  };
+  membershipItems.sort((x, y) =>
+    memRank(x.b) - memRank(y.b) ||
+    String(x.f.scheduled_date || '').localeCompare(String(y.f.scheduled_date || ''))
+  );
+
+  const renderCard = ({ f, b }) => {
+    const openId = b ? b.record_id : '';
     const isOverdue = f.scheduled_date && String(f.scheduled_date) < today;
     const badgeHtml = isOverdue
       ? `<span class="badge prob-Red">Overdue</span>`
@@ -1151,7 +1224,7 @@ async function renderFollowups() {
           ${badgeHtml}
         </div>
         <div style="font-size:13px;margin:4px 0">Follow-up: ${formatDateShort(f.scheduled_date)} • Phone: ${f.phone || '-'}</div>
-        ${linkedBooking ? `<div style="font-size:12px;color:var(--muted)">Booking Date: ${formatDateShort(linkedBooking.date)} • ${linkedBooking.service || ''}</div>` : ''}
+        ${b ? `<div style="font-size:12px;color:var(--muted)">${isMembershipRecord(b) ? 'Membership' : 'Booking Date: ' + formatDateShort(b.date)} • ${b.service || ''}</div>` : ''}
         <div style="font-size:13px;color:var(--muted)">${f.notes || ''}</div>
         <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap" onclick="event.stopPropagation()">
           <a class="btn btn-sm btn-outline" href="tel:${f.phone}">Call</a>
@@ -1159,20 +1232,19 @@ async function renderFollowups() {
           ${owner ? `
             <button class="btn btn-sm prob-Green" data-fu-status="${f.record_id}|Confirmed">Confirm Booking</button>
             <button class="btn btn-sm prob-Red" data-fu-status="${f.record_id}|Rejected">Reject</button>
-            <button class="btn btn-sm btn-outline" data-fu-next="${f.record_id}">Assign Next Follow-up</button>
           ` : ''}
         </div>
-        <div class="hidden" id="nextBox-${f.record_id}" style="margin-top:8px" onclick="event.stopPropagation()">
-          <input type="date" id="nextDate-${f.record_id}" value="${today}" />
-          <input type="text" id="nextNote-${f.record_id}" placeholder="Discussion note for next follow-up" />
-          <button class="btn btn-sm btn-gold" data-fu-save="${f.record_id}">Save Next Follow-up</button>
-        </div>
       </div>`;
-  }).join('') || '<div class="card">No follow-ups scheduled for today.</div>';
+  };
+
+  const makeupHtml = makeupItems.map(renderCard).join('') || '<div class="card">No Makeup follow-ups due.</div>';
+  const memHtml = membershipItems.map(renderCard).join('') || '<div class="card">No Membership follow-ups due.</div>';
 
   document.getElementById('view-followups').innerHTML = `
-    <div class="card"><h3 style="margin:0">Follow-ups — Today & Overdue (${list.length})</h3></div>
-    ${cards}`;
+    <div class="card"><h3 style="margin:0">Makeup Booking (${makeupItems.length})</h3></div>
+    ${makeupHtml}
+    <div class="card" style="margin-top:14px"><h3 style="margin:0">Membership (${membershipItems.length})</h3></div>
+    ${memHtml}`;
 
   document.querySelectorAll('#view-followups [data-open-booking]').forEach(card => {
     card.onclick = () => openBookingPopup(card.dataset.openBooking);
@@ -1190,68 +1262,6 @@ async function renderFollowups() {
       const updated = { ...fu, status, completed_at: now, updated_at: now, revision: baseRev + 1 };
       await putRecord('followups', updated);
       await queueOperation('followups', id, baseRev, updated);
-      await runSync(updatePill);
-      renderFollowups();
-    };
-  });
-
-  document.querySelectorAll('[data-fu-next]').forEach(btn => {
-    btn.onclick = () => {
-      const box = document.getElementById('nextBox-' + btn.dataset.fuNext);
-      if (box) box.classList.toggle('hidden');
-    };
-  });
-
-  document.querySelectorAll('[data-fu-save]').forEach(btn => {
-    btn.onclick = async () => {
-      const id = btn.dataset.fuSave;
-      const fu = followups.find(x => x.record_id === id);
-      if (!fu) return;
-      const nextDate = document.getElementById('nextDate-' + id).value;
-      const nextNote = document.getElementById('nextNote-' + id).value;
-      if (!nextDate) {
-        alert('Please select a follow-up date.');
-        return;
-      }
-      if (nextDate === today) {
-        const keepToday = window.confirm('The selected follow-up date is today. Do you still want it to appear in Today\'s Follow-ups?');
-        if (!keepToday) return;
-      }
-      const now = new Date().toISOString();
-      const baseRev = Number(fu.revision) || 1;
-      const oldUpdated = { ...fu, status: 'Rescheduled', updated_at: now, revision: baseRev + 1 };
-      await putRecord('followups', oldUpdated);
-      await queueOperation('followups', id, baseRev, oldUpdated);
-
-      // Also mark any duplicate Pending follow-ups for the same linked_booking_id on or before today as Rescheduled
-      if (fu.linked_booking_id) {
-        const dupes = followups.filter(x =>
-          x.record_id !== id &&
-          !x.is_deleted &&
-          x.linked_booking_id === fu.linked_booking_id &&
-          !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(x.status || '') &&
-          String(x.scheduled_date || '') <= today
-        );
-        for (const d of dupes) {
-          const dRev = Number(d.revision) || 1;
-          const dUpdated = { ...d, status: 'Rescheduled', updated_at: now, revision: dRev + 1 };
-          await putRecord('followups', dUpdated);
-          await queueOperation('followups', d.record_id, dRev, dUpdated);
-        }
-      }
-
-      const newId = uuid();
-      const newFu = {
-        record_id: newId, revision: 1,
-        customer_name: fu.customer_name, phone: fu.phone,
-        scheduled_date: nextDate, scheduled_time: fu.scheduled_time || '11:00',
-        staff: fu.staff || '', status: 'Pending',
-        linked_booking_id: fu.linked_booking_id || '',
-        notes: nextNote || fu.notes || '',
-        created_at: now, updated_at: now, is_deleted: false
-      };
-      await putRecord('followups', newFu);
-      await queueOperation('followups', newId, 0, newFu);
       await runSync(updatePill);
       renderFollowups();
     };
