@@ -226,9 +226,13 @@ async function updateBookingShift(recordId, nextStage, nextProb, label) {
 }
 
 async function deleteBooking(recordId) {
-  const ok = window.confirm('Are you sure you want to delete this booking?');
+  const ok = window.confirm('Are you sure you want to delete this customer/booking everywhere?');
   if (!ok) return;
-  const bookings = await getAll('bookings');
+  const [bookings, followups, customers] = await Promise.all([
+    getAll('bookings'),
+    getAll('followups'),
+    getAll('customers')
+  ]);
   const existing = bookings.find(b => b.record_id === recordId);
   if (!existing) return;
   const now = new Date().toISOString();
@@ -236,6 +240,41 @@ async function deleteBooking(recordId) {
   const updated = { ...existing, is_deleted: true, revision: baseRev + 1, updated_at: now, source: 'PWA' };
   await putRecord('bookings', updated);
   await queueOperation('bookings', recordId, baseRev, updated);
+
+  const bPhoneNorm = normalizePhone(existing.phone);
+  const hasOtherActiveSamePhone = bPhoneNorm && bookings.some(b =>
+    b.record_id !== recordId &&
+    !b.is_deleted &&
+    String(b.stage || '').trim().toLowerCase() !== 'cancelled' &&
+    normalizePhone(b.phone) === bPhoneNorm
+  );
+
+  // Cascade soft-delete linked followups (and same-phone followups if no other active booking uses that phone)
+  for (const f of followups) {
+    if (f.is_deleted) continue;
+    const matchByBooking = f.linked_booking_id === recordId;
+    const matchByPhone = !hasOtherActiveSamePhone && bPhoneNorm && normalizePhone(f.phone) === bPhoneNorm;
+    if (matchByBooking || matchByPhone) {
+      const fRev = Number(f.revision) || 1;
+      const fUpdated = { ...f, is_deleted: true, revision: fRev + 1, updated_at: now };
+      await putRecord('followups', fUpdated);
+      await queueOperation('followups', f.record_id, fRev, fUpdated);
+    }
+  }
+
+  // Cascade soft-delete customer record if no other active booking shares this phone
+  if (!hasOtherActiveSamePhone && bPhoneNorm) {
+    for (const c of customers) {
+      if (c.is_deleted) continue;
+      if (normalizePhone(c.phone) === bPhoneNorm) {
+        const cRev = Number(c.revision) || 1;
+        const cUpdated = { ...c, is_deleted: true, revision: cRev + 1, updated_at: now };
+        await putRecord('customers', cUpdated);
+        await queueOperation('customers', c.record_id, cRev, cUpdated);
+      }
+    }
+  }
+
   updatePill('Pending Sync');
   await runSync(updatePill);
   renderActive();
@@ -1163,11 +1202,16 @@ async function renderFollowups() {
   const [followups, bookings, owner] = await Promise.all([getAll('followups'), getAll('bookings'), isOwner()]);
   const today = localTodayIso();
 
-  const activeDue = followups.filter(f =>
-    !f.is_deleted &&
-    !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') &&
-    (!f.scheduled_date || String(f.scheduled_date || '') <= today)
-  );
+  const activeDue = followups.filter(f => {
+    if (f.is_deleted) return false;
+    if (['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '')) return false;
+    if (f.scheduled_date && String(f.scheduled_date || '') > today) return false;
+    if (f.linked_booking_id) {
+      const lb = bookings.find(b => b.record_id === f.linked_booking_id);
+      if (lb && (lb.is_deleted || String(lb.stage || '').trim().toLowerCase() === 'cancelled')) return false;
+    }
+    return true;
+  });
 
   // Deduplicate by linked_booking_id or normalized phone, keeping the latest scheduled_date
   const dedupMap = new Map();
@@ -1269,12 +1313,82 @@ async function renderFollowups() {
 }
 
 async function renderCustomers() {
-  const customers = (await getAll('customers')).filter(c => !c.is_deleted);
+  const [bookings, customers] = await Promise.all([getAll('bookings'), getAll('customers')]);
+  const activeBookings = bookings.filter(b =>
+    !b.is_deleted &&
+    String(b.stage || '').trim().toLowerCase() !== 'cancelled'
+  );
+  const activeCustomers = customers.filter(c => !c.is_deleted);
+
+  const membershipMap = new Map();
+  const makeupMap = new Map();
+  const seenPhones = new Set();
+
+  for (const b of activeBookings) {
+    const pNorm = normalizePhone(b.phone);
+    const key = pNorm || b.record_id;
+    if (pNorm) seenPhones.add(pNorm);
+    if (isMembershipRecord(b)) {
+      if (!membershipMap.has(key)) {
+        membershipMap.set(key, {
+          name: b.customer_name || 'Unnamed',
+          phone: b.phone || '',
+          record_id: b.record_id,
+          meta: `Stage: ${b.stage || 'New Enquiry'}${b.followup_date ? ' • Follow-up: ' + formatDateShort(b.followup_date) : ''}`
+        });
+      }
+    } else {
+      if (!makeupMap.has(key)) {
+        makeupMap.set(key, {
+          name: b.customer_name || 'Unnamed',
+          phone: b.phone || '',
+          record_id: b.record_id,
+          meta: `${b.service || 'Makeup'}${b.date ? ' • ' + formatDateShort(b.date) : ''} • Stage: ${b.stage || 'Booked'}`
+        });
+      }
+    }
+  }
+
+  // Include standalone synced customers not already present in active bookings
+  for (const c of activeCustomers) {
+    const pNorm = normalizePhone(c.phone);
+    if (pNorm && seenPhones.has(pNorm)) continue;
+    const key = pNorm || c.record_id;
+    if (!makeupMap.has(key)) {
+      makeupMap.set(key, {
+        name: c.name || 'Unnamed',
+        phone: c.phone || '',
+        record_id: '',
+        meta: 'Synced customer'
+      });
+    }
+  }
+
+  const membershipList = Array.from(membershipMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+  const makeupList = Array.from(makeupMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+
+  const renderRow = (c) => `
+    <div style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;${c.record_id ? 'cursor:pointer' : ''}" ${c.record_id ? `data-open="${c.record_id}"` : ''}>
+      <div>
+        <strong>${c.name}</strong> — ${c.phone || '-'}
+        <div style="font-size:12px;color:var(--muted)">${c.meta}</div>
+      </div>
+      ${c.phone ? `<a class="btn btn-sm btn-outline" href="tel:${c.phone}" onclick="event.stopPropagation()">Call</a>` : ''}
+    </div>`;
+
   document.getElementById('view-customers').innerHTML = `
     <div class="card">
-      <h3 style="margin-top:0">Customers (${customers.length})</h3>
-      ${customers.map(c => `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><strong>${c.name}</strong> — ${c.phone}</div>`).join('') || 'No customers synced yet.'}
+      <h3 style="margin-top:0">Membership (${membershipList.length})</h3>
+      ${membershipList.map(renderRow).join('') || '<div style="font-size:13px;color:var(--muted)">No membership customers yet.</div>'}
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">Makeup (${makeupList.length})</h3>
+      ${makeupList.map(renderRow).join('') || '<div style="font-size:13px;color:var(--muted)">No makeup customers yet.</div>'}
     </div>`;
+
+  document.querySelectorAll('#view-customers [data-open]').forEach(el => {
+    el.onclick = () => openBookingPopup(el.dataset.open);
+  });
 }
 
 async function renderSync() {
