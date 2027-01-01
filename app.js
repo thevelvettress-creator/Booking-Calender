@@ -635,7 +635,10 @@ async function openBookingPopup(recordId) {
     ` : ''}
     ${owner ? `
       <form id="modalFollowForm" style="border-top:1px solid var(--border);padding-top:10px;margin-top:8px">
-        <strong>Add Follow-up Date & Discussion</strong>
+        <strong>Set Next Follow-up Date & Discussion</strong>
+        <label style="font-size:12px;color:var(--muted);display:block;margin-top:6px">Planned Salon Visit Date</label>
+        <input type="date" name="visit_date" value="${b.date || ''}" />
+        <label style="font-size:12px;color:var(--muted);display:block;margin-top:6px">Next Follow-up Date</label>
         <input type="date" name="followup_date" value="${b.followup_date || today}" ${['Booked', 'Not Interested'].includes(b.stage) ? '' : 'required'} />
         <textarea name="discussion" placeholder="What was discussed with the customer?" required></textarea>
         <button class="btn btn-gold btn-sm" type="submit">Save Follow-up & Discussion</button>
@@ -764,7 +767,8 @@ async function openBookingPopup(recordId) {
       const now = new Date().toISOString();
       const baseRev = Number(b.revision) || 1;
       const nextDisc = [...discussions, { id: uuid(), date: today, time: new Date().toTimeString().slice(0, 5), note }];
-      const updatedBooking = { ...b, followup_date: fuDate || b.followup_date || '', discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
+      const visitDateVal = String(fd.get('visit_date') || '').trim();
+      const updatedBooking = { ...b, date: visitDateVal, followup_date: fuDate || b.followup_date || '', discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
       await putRecord('bookings', updatedBooking);
       await queueOperation('bookings', b.record_id, baseRev, updatedBooking);
 
@@ -1024,25 +1028,7 @@ async function renderDashboard() {
   const confirmedCount = makeupActive.filter(isConfirmedBooking).length;
   const likelyCount = makeupActive.filter(isLikelyBooking).length;
   const lessCount = makeupActive.filter(isLessPossibleBooking).length;
-  const dueFollowActive = followups.filter(f => {
-    if (f.is_deleted) return false;
-    if (['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '')) return false;
-    if (f.scheduled_date && String(f.scheduled_date || '') > today) return false;
-    if (f.linked_booking_id) {
-      const lb = bookings.find(b => b.record_id === f.linked_booking_id);
-      if (lb && (lb.is_deleted || String(lb.stage || '').trim().toLowerCase() === 'cancelled')) return false;
-    }
-    return true;
-  });
-  const dueFollowDedup = new Map();
-  for (const f of dueFollowActive) {
-    const key = f.linked_booking_id || normalizePhone(f.phone) || f.record_id;
-    const prev = dueFollowDedup.get(key);
-    if (!prev || String(f.scheduled_date || '') >= String(prev.scheduled_date || '')) {
-      dueFollowDedup.set(key, f);
-    }
-  }
-  const dueFollowCount = dueFollowDedup.size;
+  const dueFollowCount = getDueFollowupsForDate(followups, bookings, today, today).length;
 
   const memConfirmed = membershipActive.filter(isMembershipConfirmed).length;
   const memLikely = membershipActive.filter(isMembershipLikely).length;
@@ -1349,32 +1335,8 @@ async function renderCalendar() {
   });
 }
 
-async function renderFollowups() {
-  const [followups, bookings, owner] = await Promise.all([getAll('followups'), getAll('bookings'), isOwner()]);
-  const today = localTodayIso();
-  const targetDate = followupFilterDate || today;
-
-  const activeDue = followups.filter(f => {
-    if (f.is_deleted) return false;
-    if (['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '')) return false;
-    if (String(f.scheduled_date || '') !== targetDate) return false;
-    if (f.linked_booking_id) {
-      const lb = bookings.find(b => b.record_id === f.linked_booking_id);
-      if (lb && (lb.is_deleted || String(lb.stage || '').trim().toLowerCase() === 'cancelled')) return false;
-    }
-    return true;
-  });
-
-  // Deduplicate by linked_booking_id or normalized phone, keeping the latest scheduled_date
-  const dedupMap = new Map();
-  for (const f of activeDue) {
-    const key = f.linked_booking_id || normalizePhone(f.phone) || f.record_id;
-    const prev = dedupMap.get(key);
-    if (!prev || String(f.scheduled_date || '') >= String(prev.scheduled_date || '')) {
-      dedupMap.set(key, f);
-    }
-  }
-  const uniqueList = Array.from(dedupMap.values());
+function getDueFollowupsForDate(followups, bookings, targetDate, today) {
+  const uniqueList = getDueFollowupsForDate(followups, bookings, targetDate, today);
 
   const makeupItems = [];
   const membershipItems = [];
@@ -1413,7 +1375,7 @@ async function renderFollowups() {
       : `<span class="badge prob-Yellow">${f.scheduled_date === today ? 'Today' : formatDateShort(f.scheduled_date)}</span>`;
     const visitDateLabel = b && b.date ? formatDateShort(b.date) : 'Set Visit Date';
     const visitDateHtml = b
-      ? `<button type="button" class="vt-blink-visit" ${owner ? `data-edit-visit="${b.record_id}" title="Tap to edit planned salon visit date"` : 'disabled'}>${visitDateLabel}</button>`
+      ? `<button type="button" class="vt-blink-visit" data-open-visit-form="${b.record_id}" title="Tap to edit planned salon visit date & follow-up">${visitDateLabel}</button>`
       : '';
     return `
       <div class="card" ${openId ? `style="cursor:pointer" data-open-booking="${openId}"` : ''}>
@@ -1492,31 +1454,15 @@ async function renderFollowups() {
     };
   }
 
-  document.querySelectorAll('#view-followups [data-edit-visit]').forEach(btn => {
+  document.querySelectorAll('#view-followups [data-open-visit-form]').forEach(btn => {
     btn.onclick = async () => {
-      if (!owner || isMutating) return;
-      const bId = btn.dataset.editVisit;
-      const b = bookings.find(x => x.record_id === bId);
-      if (!b) return;
-      const nextDate = window.prompt('Enter planned salon visit date (YYYY-MM-DD):', b.date || localTodayIso());
-      if (nextDate === null) return;
-      const trimmed = nextDate.trim();
-      if (trimmed && !/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-        alert('Please use YYYY-MM-DD format.');
-        return;
-      }
-      isMutating = true;
-      try {
-        const now = new Date().toISOString();
-        const baseRev = Number(b.revision) || 1;
-        const updated = { ...b, date: trimmed, revision: baseRev + 1, updated_at: now, source: 'PWA' };
-        await putRecord('bookings', updated);
-        await queueOperation('bookings', b.record_id, baseRev, updated);
-        updatePill('Pending Sync');
-        renderFollowups();
-        triggerBackgroundSync();
-      } finally {
-        isMutating = false;
+      const bId = btn.dataset.openVisitForm;
+      await openBookingPopup(bId);
+      const fuForm = document.getElementById('modalFollowForm');
+      if (fuForm) {
+        fuForm.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const visitInput = fuForm.querySelector('input[name="visit_date"]');
+        if (visitInput && owner) visitInput.focus();
       }
     };
   });
