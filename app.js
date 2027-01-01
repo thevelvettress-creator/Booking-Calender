@@ -1336,7 +1336,41 @@ async function renderCalendar() {
 }
 
 function getDueFollowupsForDate(followups, bookings, targetDate, today) {
+  const activeDue = followups.filter(f => {
+    if (f.is_deleted) return false;
+    if (['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '')) return false;
+    const fDate = String(f.scheduled_date || '');
+    if (targetDate === today) {
+      if (fDate && fDate > today) return false;
+    } else {
+      if (fDate !== targetDate) return false;
+    }
+    if (f.linked_booking_id) {
+      const lb = bookings.find(b => b.record_id === f.linked_booking_id);
+      if (lb && (lb.is_deleted || String(lb.stage || '').trim().toLowerCase() === 'cancelled')) return false;
+    }
+    return true;
+  });
+
+  // Deduplicate by linked_booking_id or normalized phone, keeping the latest scheduled_date
+  const dedupMap = new Map();
+  for (const f of activeDue) {
+    const key = f.linked_booking_id || normalizePhone(f.phone) || f.record_id;
+    const prev = dedupMap.get(key);
+    if (!prev || String(f.scheduled_date || '') >= String(prev.scheduled_date || '')) {
+      dedupMap.set(key, f);
+    }
+  }
+  const uniqueList = Array.from(dedupMap.values());
+  return uniqueList;
+}
+
+async function renderFollowups() {
+  const [followups, bookings, owner] = await Promise.all([getAll('followups'), getAll('bookings'), isOwner()]);
+  const today = localTodayIso();
+  const targetDate = followupFilterDate || today;
   const uniqueList = getDueFollowupsForDate(followups, bookings, targetDate, today);
+
 
   const makeupItems = [];
   const membershipItems = [];
