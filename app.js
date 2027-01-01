@@ -22,6 +22,42 @@ let isScreenLocked = false;
 let isSyncRunning = false;
 let syncPendingAgain = false;
 let isMutating = false;
+let isHandlingPopstate = false;
+let backGuardSeeded = false;
+
+function seedBackGuard() {
+  if (backGuardSeeded) return;
+  backGuardSeeded = true;
+  try {
+    history.replaceState({ vtGuard: true, tab: activeTab }, '', location.href);
+    history.pushState({ vtGuard: true, tab: activeTab }, '', location.href);
+  } catch (_) {}
+}
+
+function pushAppHistoryState(tab) {
+  if (isHandlingPopstate) return;
+  try {
+    history.pushState({ vtGuard: true, tab }, '', location.href);
+  } catch (_) {}
+}
+
+function isAnyModalOpen() {
+  const bModal = document.getElementById('bookingModal');
+  const nModal = document.getElementById('newBookingModal');
+  return Boolean((bModal && !bModal.classList.contains('hidden')) || (nModal && !nModal.classList.contains('hidden')));
+}
+
+function closeOpenModals() {
+  let closed = false;
+  ['bookingModal', 'newBookingModal'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains('hidden')) {
+      el.classList.add('hidden');
+      closed = true;
+    }
+  });
+  return closed;
+}
 
 function localTodayIso() {
   const now = new Date();
@@ -401,6 +437,7 @@ async function openNewBookingModal() {
     </form>
   `;
   modal.classList.remove('hidden');
+  pushAppHistoryState(activeTab);
   document.getElementById('closeNewBookingBtn').onclick = () => modal.classList.add('hidden');
   modal.onclick = e => { if (e.target === modal) modal.classList.add('hidden'); };
 
@@ -657,6 +694,7 @@ async function openBookingPopup(recordId) {
     </div>
   `;
   modal.classList.remove('hidden');
+  pushAppHistoryState(activeTab);
   document.getElementById('closeModalBtn').onclick = () => modal.classList.add('hidden');
   const toggleEditBtn = document.getElementById('toggleEditDetailsBtn');
   const editDetailsForm = document.getElementById('editDetailsForm');
@@ -1734,6 +1772,7 @@ function switchTab(tab, resetMode = true) {
   const target = document.getElementById('view-' + activeTab);
   if (target) target.classList.remove('hidden');
   document.querySelectorAll('nav.bottom-nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === activeTab));
+  if (tab !== 'dashboard') pushAppHistoryState(tab);
   renderActive();
 }
 
@@ -1758,6 +1797,19 @@ document.querySelectorAll('nav.bottom-nav button').forEach(btn => {
 window.addEventListener('online', () => { updatePill('Syncing'); triggerBackgroundSync(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && navigator.onLine) triggerBackgroundSync(); });
 window.addEventListener('offline', () => updatePill('Offline'));
+window.addEventListener('popstate', () => {
+  isHandlingPopstate = true;
+  try {
+    if (closeOpenModals()) {
+      // Modal closed on Back
+    } else if (activeTab !== 'dashboard') {
+      switchTab('dashboard');
+    }
+    try { history.pushState({ vtGuard: true, tab: activeTab }, '', location.href); } catch (_) {}
+  } finally {
+    isHandlingPopstate = false;
+  }
+});
 
 (async function init() {
   try { await openDB(); } catch (err) { showBanner('IndexedDB error: ' + err.message); }
@@ -1773,6 +1825,34 @@ function injectGlobalNavStyles() {
   const st = document.createElement('style');
   st.id = 'vtGlobalNavStyle';
   st.textContent = `
+    body, main, .card, p, div, span, li, label {
+      font-size: 16px;
+      font-weight: 600;
+    }
+    h1, h2, h3, strong {
+      font-weight: 800;
+    }
+    h3 {
+      font-size: 20px;
+    }
+    input, select, textarea {
+      font-size: 16px !important;
+      font-weight: 600 !important;
+    }
+    .btn, button {
+      font-weight: 700 !important;
+    }
+    .btn-sm {
+      font-size: 14px !important;
+    }
+    .cal-day .day-num {
+      font-size: 15px;
+      font-weight: 800;
+    }
+    .cal-dot {
+      font-size: 11px;
+      font-weight: 700;
+    }
     main {
       padding-bottom: calc(96px + env(safe-area-inset-bottom, 12px));
     }
@@ -1833,6 +1913,7 @@ function initBottomNavPullUp() {
   initIdleWatcher();
   injectGlobalNavStyles();
   initBottomNavPullUp();
+  seedBackGuard();
   await autoCompletePastConfirmed();
   switchTab('dashboard');
   runSync(updatePill);
