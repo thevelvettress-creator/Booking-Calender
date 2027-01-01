@@ -676,7 +676,7 @@ async function openBookingPopup(recordId) {
         <label style="font-size:12px;color:var(--muted);display:block;margin-top:6px">Planned Salon Visit Date</label>
         <input type="date" name="visit_date" value="${b.date || ''}" />
         <label style="font-size:12px;color:var(--muted);display:block;margin-top:6px">Next Follow-up Date</label>
-        <input type="date" name="followup_date" value="${b.followup_date || today}" ${['Booked', 'Not Interested'].includes(b.stage) ? '' : 'required'} />
+        <input type="date" name="followup_date" value="${b.followup_date || ''}" ${['Booked', 'Completed', 'Not Interested'].includes(b.stage) ? '' : 'required'} />
         <textarea name="discussion" placeholder="What was discussed with the customer?" required></textarea>
         <button class="btn btn-gold btn-sm" type="submit">Save Follow-up & Discussion</button>
       </form>
@@ -796,9 +796,9 @@ async function openBookingPopup(recordId) {
       e.preventDefault();
       const fd = new FormData(fuForm);
       const fuDate = String(fd.get('followup_date') || '').trim();
-      const exemptFromFuDate = ['Booked', 'Not Interested'].includes(b.stage);
+      const exemptFromFuDate = ['Booked', 'Completed', 'Not Interested'].includes(b.stage);
       if (!fuDate && !exemptFromFuDate) {
-        alert('Follow-up date is mandatory unless the booking is Booked or Not Interested.');
+        alert('Follow-up date is mandatory unless the booking is Booked, Completed, or Not Interested.');
         return;
       }
       const note = fd.get('discussion');
@@ -806,7 +806,8 @@ async function openBookingPopup(recordId) {
       const baseRev = Number(b.revision) || 1;
       const nextDisc = [...discussions, { id: uuid(), date: today, time: new Date().toTimeString().slice(0, 5), note }];
       const visitDateVal = String(fd.get('visit_date') || '').trim();
-      const updatedBooking = { ...b, date: visitDateVal, followup_date: fuDate || b.followup_date || '', discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
+      const nextFuDate = fuDate ? fuDate : (exemptFromFuDate ? '' : (b.followup_date || ''));
+      const updatedBooking = { ...b, date: visitDateVal, followup_date: nextFuDate, discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
       await putRecord('bookings', updatedBooking);
       await queueOperation('bookings', b.record_id, baseRev, updatedBooking);
 
@@ -1199,7 +1200,7 @@ async function renderDashboard() {
 async function renderBookings() {
   await autoCompletePastConfirmed();
   const [bookings, owner] = await Promise.all([getAll('bookings'), isOwner()]);
-  const active = bookings.filter(b => !b.is_deleted && b.stage !== 'Cancelled');
+  const active = bookings.filter(b => !b.is_deleted && !['Cancelled', 'Not Interested'].includes(String(b.stage || '').trim()));
 
   let filtered = active;
   let heading = 'All Bookings';
