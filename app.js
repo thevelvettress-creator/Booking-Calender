@@ -1383,9 +1383,12 @@ function getDueFollowupsForDate(followups, bookings, targetDate, today) {
     } else {
       if (fDate !== targetDate) return false;
     }
-    if (f.linked_booking_id) {
-      const lb = bookings.find(b => b.record_id === f.linked_booking_id);
-      if (lb && (lb.is_deleted || String(lb.stage || '').trim().toLowerCase() === 'cancelled')) return false;
+    const lb = f.linked_booking_id
+      ? bookings.find(b => b.record_id === f.linked_booking_id)
+      : bookings.find(b => !b.is_deleted && normalizePhone(b.phone) && normalizePhone(b.phone) === normalizePhone(f.phone));
+    if (lb) {
+      const lbStage = String(lb.stage || '').trim().toLowerCase();
+      if (lb.is_deleted || lbStage === 'cancelled' || lbStage === 'not interested') return false;
     }
     return true;
   });
