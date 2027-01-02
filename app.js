@@ -196,13 +196,23 @@ function isMakeupRecord(b) { return !b || b.service !== 'Membership'; }
 function isCompletedBooking(b) { return b.stage === 'Completed'; }
 function isNotInterestedBooking(b) { return b.stage === 'Not Interested'; }
 function isConfirmedBooking(b) {
-  return b.stage !== 'Completed' && b.stage !== 'Not Interested' && b.stage !== 'Cancelled' && (b.stage === 'Booked' || b.probability === 'Green');
+  const st = String(b.stage || '').trim().toLowerCase();
+  const pr = String(b.probability || '').trim().toLowerCase();
+  if (st === 'completed' || st === 'not interested' || st === 'cancelled') return false;
+  if (pr === 'red' || pr === 'yellow') return false;
+  return st === 'booked' || st === 'confirmed' || pr === 'green' || pr === 'confirmed';
 }
 function isLikelyBooking(b) {
-  return b.stage !== 'Booked' && b.stage !== 'Completed' && b.stage !== 'Not Interested' && b.stage !== 'Cancelled' && b.probability === 'Red';
+  const st = String(b.stage || '').trim().toLowerCase();
+  const pr = String(b.probability || '').trim().toLowerCase();
+  if (st === 'booked' || st === 'confirmed' || st === 'completed' || st === 'not interested' || st === 'cancelled') return false;
+  return pr === 'red' || pr === 'likely' || pr === 'likely to confirm';
 }
 function isLessPossibleBooking(b) {
-  return b.stage !== 'Booked' && b.stage !== 'Completed' && b.stage !== 'Not Interested' && b.stage !== 'Cancelled' && b.probability === 'Yellow';
+  const st = String(b.stage || '').trim().toLowerCase();
+  const pr = String(b.probability || '').trim().toLowerCase();
+  if (st === 'booked' || st === 'confirmed' || st === 'completed' || st === 'not interested' || st === 'cancelled') return false;
+  return pr === 'yellow' || pr === 'less possible' || pr === 'less likely';
 }
 
 function bookingCardClass(b) {
@@ -1260,6 +1270,36 @@ async function renderDashboard() {
   document.getElementById('cFollowup').onclick = () => switchTab('followups');
 }
 
+function renderBookingCardsOnly(list, owner) {
+  return list.map(b => `
+    <div class="card ${bookingCardClass(b)}" style="cursor:pointer" data-open="${b.record_id}">
+      <strong>${formatDateShort(b.date)} ${b.start_time ? '• ' + b.start_time : ''} — ${b.customer_name}</strong>
+      <div style="font-size:13px;margin:4px 0">${b.booking_code || ''} • ${b.service} • ${b.staff || 'Unassigned'}</div>
+      <div style="font-size:12px;opacity:0.85">Stage: ${b.stage || 'Booked'}</div>
+      <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap" onclick="event.stopPropagation()">
+        <a class="btn btn-sm btn-outline" href="tel:${b.phone}">Call</a>
+        <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone)}">WhatsApp</a>
+        ${renderShiftButtons(b, owner)}
+      </div>
+    </div>`).join('') || '<div class="card">No bookings in this category.</div>';
+}
+
+function wireBookingCardHandlers(container) {
+  if (!container) return;
+  container.querySelectorAll('[data-open]').forEach(card => {
+    card.onclick = () => openBookingPopup(card.dataset.open);
+  });
+  container.querySelectorAll('[data-shift]').forEach(btn => {
+    btn.onclick = () => {
+      const [id, st, pr, lbl] = btn.dataset.shift.split('|');
+      updateBookingShift(id, st, pr, lbl);
+    };
+  });
+  container.querySelectorAll('[data-del]').forEach(btn => {
+    btn.onclick = () => deleteBooking(btn.dataset.del);
+  });
+}
+
 async function renderBookings() {
   await autoCompletePastConfirmed();
   const [bookings, owner] = await Promise.all([getAll('bookings'), isOwner()]);
@@ -1272,18 +1312,21 @@ async function renderBookings() {
   else if (bookingFilter === 'Yellow') { filtered = active.filter(isLessPossibleBooking); heading = 'Less Possible Bookings'; }
   else if (bookingFilter === 'Completed') { filtered = active.filter(isCompletedBooking); heading = 'Completed Bookings'; }
   else if (bookingFilter === 'NotInterested') { filtered = active.filter(isNotInterestedBooking); heading = 'Not Interested'; }
-  const qRaw = String(bookingLookupQuery || '').trim().toLowerCase();
-  const qDigits = normalizePhone(qRaw);
-  const searched = qRaw
-    ? filtered.filter(b => {
-        const nameMatch = String(b.customer_name || '').toLowerCase().includes(qRaw);
-        const codeMatch = String(b.booking_code || '').toLowerCase().includes(qRaw);
-        const phoneNorm = normalizePhone(b.phone);
-        const phoneMatch = (qDigits && phoneNorm.includes(qDigits)) || String(b.phone || '').toLowerCase().includes(qRaw);
-        return nameMatch || codeMatch || phoneMatch;
-      })
-    : filtered;
-  const list = sortByDateAsc(searched);
+
+  const filterListByQuery = (baseList, query) => {
+    const qRaw = String(query || '').trim().toLowerCase();
+    const qDigits = normalizePhone(qRaw);
+    if (!qRaw) return sortByDateAsc(baseList);
+    return sortByDateAsc(baseList.filter(b => {
+      const nameMatch = String(b.customer_name || '').toLowerCase().includes(qRaw);
+      const codeMatch = String(b.booking_code || '').toLowerCase().includes(qRaw);
+      const phoneNorm = normalizePhone(b.phone);
+      const phoneMatch = (qDigits && phoneNorm.includes(qDigits)) || String(b.phone || '').toLowerCase().includes(qRaw);
+      return nameMatch || codeMatch || phoneMatch;
+    }));
+  };
+
+  const list = filterListByQuery(filtered, bookingLookupQuery);
 
   let filterBar = '';
   if (bookingViewMode === 'hub') {
@@ -1314,62 +1357,61 @@ async function renderBookings() {
   const topBar = `
     <div class="card" style="display:flex;flex-direction:column;gap:8px">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-        <h3 style="margin:0">${heading} (${list.length})</h3>
+        <h3 style="margin:0" id="bookingsHeadingText">${heading} (${list.length})</h3>
         ${owner ? `<button class="btn btn-gold btn-sm" id="openNewBookingBtn">+ New Booking</button>` : ''}
       </div>
       <div style="display:flex;gap:6px;align-items:center">
         <input id="bookingLookupInput" type="search" value="${bookingLookupQuery.replace(/"/g, '&quot;')}" placeholder="Lookup by name, mobile no., or VT no. (VT-BK-...)" style="margin:0;flex:1" />
-        ${bookingLookupQuery ? `<button class="btn btn-outline btn-sm" id="clearBookingLookupBtn">Clear</button>` : ''}
+        <button class="btn btn-outline btn-sm ${bookingLookupQuery ? '' : 'hidden'}" id="clearBookingLookupBtn">Clear</button>
       </div>
     </div>
   `;
 
-  const rowsHtml = list.map(b => `
-    <div class="card ${bookingCardClass(b)}" style="cursor:pointer" data-open="${b.record_id}">
-      <strong>${formatDateShort(b.date)} ${b.start_time ? '• ' + b.start_time : ''} — ${b.customer_name}</strong>
-      <div style="font-size:13px;margin:4px 0">${b.booking_code || ''} • ${b.service} • ${b.staff || 'Unassigned'}</div>
-      <div style="font-size:12px;opacity:0.85">Stage: ${b.stage || 'Booked'}</div>
-      <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap" onclick="event.stopPropagation()">
-        <a class="btn btn-sm btn-outline" href="tel:${b.phone}">Call</a>
-        <a class="btn btn-sm btn-gold" target="_blank" href="${waLink(b.phone, `Hello ${b.customer_name}, confirming your ${b.service} appointment at THE VELVET TRESS on ${formatDateShort(b.date)}.`)}">WhatsApp</a>
-        ${renderShiftButtons(b, owner)}
-      </div>
-    </div>`).join('') || '<div class="card">No bookings in this category.</div>';
+  const viewBookingsEl = document.getElementById('view-bookings');
+  viewBookingsEl.innerHTML = `${filterBar}${topBar}<div id="bookingsListContainer">${renderBookingCardsOnly(list, owner)}</div>`;
 
-  document.getElementById('view-bookings').innerHTML = filterBar + topBar + rowsHtml;
+  const listContainer = document.getElementById('bookingsListContainer');
+  const headingEl = document.getElementById('bookingsHeadingText');
+  const lookupInput = document.getElementById('bookingLookupInput');
+  const clearLookupBtn = document.getElementById('clearBookingLookupBtn');
 
   document.querySelectorAll('#view-bookings [data-f]').forEach(btn => {
     btn.onclick = () => { bookingFilter = btn.dataset.f; renderBookings(); };
   });
-  const lookupInput = document.getElementById('bookingLookupInput');
+
   if (lookupInput) {
     lookupInput.oninput = () => {
       bookingLookupQuery = lookupInput.value;
-      renderBookings();
+      const updatedList = filterListByQuery(filtered, bookingLookupQuery);
+      if (headingEl) headingEl.textContent = `${heading} (${updatedList.length})`;
+      if (clearLookupBtn) clearLookupBtn.classList.toggle('hidden', !bookingLookupQuery);
+      if (listContainer) {
+        listContainer.innerHTML = renderBookingCardsOnly(updatedList, owner);
+        wireBookingCardHandlers(listContainer);
+      }
     };
   }
-  const clearLookupBtn = document.getElementById('clearBookingLookupBtn');
   if (clearLookupBtn) {
     clearLookupBtn.onclick = () => {
       bookingLookupQuery = '';
-      renderBookings();
+      if (lookupInput) {
+        lookupInput.value = '';
+        lookupInput.focus();
+      }
+      const updatedList = filterListByQuery(filtered, '');
+      if (headingEl) headingEl.textContent = `${heading} (${updatedList.length})`;
+      clearLookupBtn.classList.add('hidden');
+      if (listContainer) {
+        listContainer.innerHTML = renderBookingCardsOnly(updatedList, owner);
+        wireBookingCardHandlers(listContainer);
+      }
     };
   }
+
   const newBtn = document.getElementById('openNewBookingBtn');
   if (newBtn) newBtn.onclick = openNewBookingModal;
 
-  document.querySelectorAll('#view-bookings [data-open]').forEach(card => {
-    card.onclick = () => openBookingPopup(card.dataset.open);
-  });
-  document.querySelectorAll('#view-bookings [data-shift]').forEach(btn => {
-    btn.onclick = () => {
-      const [id, st, pr, lbl] = btn.dataset.shift.split('|');
-      updateBookingShift(id, st, pr, lbl);
-    };
-  });
-  document.querySelectorAll('#view-bookings [data-del]').forEach(btn => {
-    btn.onclick = () => deleteBooking(btn.dataset.del);
-  });
+  wireBookingCardHandlers(listContainer);
 }
 
 async function renderCalendar() {
