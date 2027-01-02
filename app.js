@@ -850,83 +850,109 @@ async function openBookingPopup(recordId) {
 
   const fuForm = document.getElementById('modalFollowForm');
   if (fuForm) {
+    let fuSubmitting = false;
+    const fuSubmitBtn = fuForm.querySelector('button[type="submit"]');
+    const fuDateInput = fuForm.querySelector('input[name="followup_date"]');
+    const discInput = fuForm.querySelector('textarea[name="discussion"]');
+    const stageLower = String(b.stage || '').trim().toLowerCase();
+    const exemptFromFuDate = ['booked', 'completed', 'not interested'].includes(stageLower);
+    const syncDiscRequired = () => {
+      if (!discInput || !fuDateInput) return;
+      const clearingExempt = exemptFromFuDate && !String(fuDateInput.value || '').trim();
+      discInput.required = !clearingExempt;
+    };
+    if (fuDateInput) fuDateInput.addEventListener('input', syncDiscRequired);
+    syncDiscRequired();
+
     fuForm.onsubmit = async e => {
       e.preventDefault();
-      const fd = new FormData(fuForm);
-      const fuDate = String(fd.get('followup_date') || '').trim();
-      const exemptFromFuDate = ['booked', 'completed', 'not interested'].includes(String(b.stage || '').trim().toLowerCase());
-      if (!fuDate && !exemptFromFuDate) {
-        alert('Follow-up date is mandatory unless the booking is Booked, Completed, or Not Interested.');
-        return;
-      }
-      const note = fd.get('discussion');
-      const now = new Date().toISOString();
-      const baseRev = Number(b.revision) || 1;
-      const nextDisc = [...discussions, { id: uuid(), date: today, time: new Date().toTimeString().slice(0, 5), note }];
-      const visitDateVal = String(fd.get('visit_date') || '').trim();
-      const nextFuDate = fuDate ? fuDate : (exemptFromFuDate ? '' : (b.followup_date || ''));
-      const updatedBooking = { ...b, date: visitDateVal, followup_date: nextFuDate, discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
-      await putRecord('bookings', updatedBooking);
-      await queueOperation('bookings', b.record_id, baseRev, updatedBooking);
+      if (fuSubmitting) return;
+      fuSubmitting = true;
+      if (fuSubmitBtn) fuSubmitBtn.disabled = true;
+      try {
+        const fd = new FormData(fuForm);
+        const fuDate = String(fd.get('followup_date') || '').trim();
+        if (!fuDate && !exemptFromFuDate) {
+          alert('Follow-up date is mandatory unless the booking is Booked, Completed, or Not Interested.');
+          return;
+        }
+        const rawNote = String(fd.get('discussion') || '').trim();
+        if (!rawNote && !(exemptFromFuDate && !fuDate)) {
+          alert('Please enter a discussion note.');
+          return;
+        }
+        const note = rawNote || 'Follow-up date cleared';
+        const now = new Date().toISOString();
+        const baseRev = Number(b.revision) || 1;
+        const nextDisc = rawNote
+          ? [...discussions, { id: uuid(), date: today, time: new Date().toTimeString().slice(0, 5), note: rawNote }]
+          : discussions;
+        const visitDateVal = String(fd.get('visit_date') || '').trim();
+        const nextFuDate = fuDate ? fuDate : (exemptFromFuDate ? '' : (b.followup_date || ''));
+        const updatedBooking = { ...b, date: visitDateVal, followup_date: nextFuDate, discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
+        await putRecord('bookings', updatedBooking);
+        await queueOperation('bookings', b.record_id, baseRev, updatedBooking);
 
-      if (!fuDate && exemptFromFuDate) {
         const bPhoneNorm = normalizePhone(b.phone);
-        const stalePending = followups.filter(f =>
-          !f.is_deleted &&
-          !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') &&
-          (f.linked_booking_id === b.record_id || (bPhoneNorm && normalizePhone(f.phone) === bPhoneNorm))
-        );
-        for (const oldFu of stalePending) {
-          const oldRev = Number(oldFu.revision) || 1;
-          const oldUpdated = { ...oldFu, status: 'Rescheduled', updated_at: now, revision: oldRev + 1 };
-          await putRecord('followups', oldUpdated);
-          await queueOperation('followups', oldFu.record_id, oldRev, oldUpdated);
+        if (!fuDate && exemptFromFuDate) {
+          const stalePending = followups.filter(f =>
+            !f.is_deleted &&
+            !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') &&
+            (f.linked_booking_id === b.record_id || (bPhoneNorm && normalizePhone(f.phone) === bPhoneNorm))
+          );
+          for (const oldFu of stalePending) {
+            const oldRev = Number(oldFu.revision) || 1;
+            const oldUpdated = { ...oldFu, status: 'Rescheduled', updated_at: now, revision: oldRev + 1 };
+            await putRecord('followups', oldUpdated);
+            await queueOperation('followups', oldFu.record_id, oldRev, oldUpdated);
+          }
         }
+
+        if (fuDate) {
+          if (fuDate === today) {
+            const keepToday = window.confirm('The selected follow-up date is today. Do you still want it to appear in Today\'s Follow-ups?');
+            if (!keepToday) return;
+          }
+          const existingPending = followups.filter(f =>
+            !f.is_deleted &&
+            !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') &&
+            (f.linked_booking_id === b.record_id || (bPhoneNorm && normalizePhone(f.phone) === bPhoneNorm))
+          );
+          for (const oldFu of existingPending) {
+            const oldRev = Number(oldFu.revision) || 1;
+            const oldUpdated = { ...oldFu, status: 'Rescheduled', updated_at: now, revision: oldRev + 1 };
+            await putRecord('followups', oldUpdated);
+            await queueOperation('followups', oldFu.record_id, oldRev, oldUpdated);
+          }
+
+          const fuId = uuid();
+          const fuRecord = {
+            record_id: fuId,
+            revision: 1,
+            customer_name: b.customer_name,
+            phone: b.phone,
+            scheduled_date: fuDate,
+            scheduled_time: '11:00',
+            staff: b.staff || '',
+            status: 'Pending',
+            linked_booking_id: b.record_id,
+            notes: note,
+            created_at: now,
+            updated_at: now,
+            is_deleted: false
+          };
+          await putRecord('followups', fuRecord);
+          await queueOperation('followups', fuId, 0, fuRecord);
+        }
+
+        updatePill('Pending Sync');
+        modal.classList.add('hidden');
+        renderActive();
+        triggerBackgroundSync();
+      } finally {
+        fuSubmitting = false;
+        if (fuSubmitBtn) fuSubmitBtn.disabled = false;
       }
-
-      if (fuDate) {
-        if (fuDate === today) {
-          const keepToday = window.confirm('The selected follow-up date is today. Do you still want it to appear in Today\'s Follow-ups?');
-          if (!keepToday) return;
-        }
-        // Mark ALL older Pending follow-ups for this booking OR matching normalized phone as Rescheduled
-        const bPhoneNorm = normalizePhone(b.phone);
-        const existingPending = followups.filter(f =>
-          !f.is_deleted &&
-          !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') &&
-          (f.linked_booking_id === b.record_id || (bPhoneNorm && normalizePhone(f.phone) === bPhoneNorm))
-        );
-        for (const oldFu of existingPending) {
-          const oldRev = Number(oldFu.revision) || 1;
-          const oldUpdated = { ...oldFu, status: 'Rescheduled', updated_at: now, revision: oldRev + 1 };
-          await putRecord('followups', oldUpdated);
-          await queueOperation('followups', oldFu.record_id, oldRev, oldUpdated);
-        }
-
-        const fuId = uuid();
-        const fuRecord = {
-          record_id: fuId,
-          revision: 1,
-          customer_name: b.customer_name,
-          phone: b.phone,
-          scheduled_date: fuDate,
-          scheduled_time: '11:00',
-          staff: b.staff || '',
-          status: 'Pending',
-          linked_booking_id: b.record_id,
-          notes: note,
-          created_at: now,
-          updated_at: now,
-          is_deleted: false
-        };
-        await putRecord('followups', fuRecord);
-        await queueOperation('followups', fuId, 0, fuRecord);
-      }
-
-      updatePill('Pending Sync');
-      modal.classList.add('hidden');
-      renderActive();
-      triggerBackgroundSync();
     };
   }
 }
@@ -1567,17 +1593,16 @@ async function renderFollowups() {
     String(x.f.scheduled_date || '').localeCompare(String(y.f.scheduled_date || ''))
   );
 
-  const memRank = (b) => {
-    if (!b) return 3;
-    if (isMembershipConfirmed(b)) return 0;
-    if (isMembershipLikely(b)) return 1;
-    if (isMembershipLessLikely(b)) return 2;
-    return 3;
-  };
-  membershipItems.sort((x, y) =>
-    memRank(x.b) - memRank(y.b) ||
-    String(x.f.scheduled_date || '').localeCompare(String(y.f.scheduled_date || ''))
-  );
+  membershipItems.sort((x, y) => {
+    const xDate = String((x.b && x.b.date) || '').trim();
+    const yDate = String((y.b && y.b.date) || '').trim();
+    if (xDate && yDate) {
+      return xDate.localeCompare(yDate) || String(x.f.scheduled_date || '').localeCompare(String(y.f.scheduled_date || ''));
+    }
+    if (xDate && !yDate) return -1;
+    if (!xDate && yDate) return 1;
+    return String(x.f.scheduled_date || '').localeCompare(String(y.f.scheduled_date || ''));
+  });
 
   const renderCard = ({ f, b }) => {
     const openId = b ? b.record_id : '';
