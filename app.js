@@ -17,6 +17,7 @@ let calMonthDate = new Date();
 calMonthDate.setDate(1);
 let selectedCalDate = localTodayIso();
 let followupFilterDate = localTodayIso();
+let bookingLookupQuery = '';
 let idleTimerId = null;
 let isScreenLocked = false;
 let isSyncRunning = false;
@@ -554,9 +555,56 @@ async function openNewBookingModal() {
   };
 }
 
+function resolveBookingRecord(bookings, recordId, phone) {
+  const idStr = String(recordId || '').trim();
+  const phoneNorm = normalizePhone(phone);
+  if (idStr) {
+    const exact = bookings.find(b => String(b.record_id || '').trim() === idStr);
+    if (exact) return exact;
+  }
+  if (phoneNorm) {
+    const activeByPhone = bookings.find(b =>
+      !b.is_deleted &&
+      String(b.stage || '').trim().toLowerCase() !== 'cancelled' &&
+      normalizePhone(b.phone) === phoneNorm
+    );
+    if (activeByPhone) return activeByPhone;
+    const anyByPhone = bookings.find(b => !b.is_deleted && normalizePhone(b.phone) === phoneNorm);
+    if (anyByPhone) return anyByPhone;
+  }
+  return null;
+}
+
+function openCustomerContactPopup(contact) {
+  const modal = document.getElementById('bookingModal');
+  const body = document.getElementById('bookingModalBody');
+  if (!modal || !body || !contact) return;
+  const phone = contact.phone || '';
+  body.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+      <h3 style="margin:0">${contact.name || 'Customer'}</h3>
+      <button class="btn btn-sm btn-outline" id="closeContactModalBtn">Close</button>
+    </div>
+    <div class="card" style="margin-bottom:10px">
+      <p style="font-size:15px;margin:0;line-height:1.6">
+        <strong>Phone:</strong> ${phone || '-'}<br>
+        <strong>Details:</strong> ${contact.meta || 'Synced customer'}
+      </p>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      ${phone ? `<a class="btn btn-sm btn-outline" href="tel:${phone}">Call</a>` : ''}
+      ${phone ? `<a class="btn btn-sm btn-gold" target="_blank" href="${waLink(phone)}">WhatsApp</a>` : ''}
+    </div>
+  `;
+  modal.classList.remove('hidden');
+  pushAppHistoryState(activeTab);
+  document.getElementById('closeContactModalBtn').onclick = () => modal.classList.add('hidden');
+  modal.onclick = e => { if (e.target === modal) modal.classList.add('hidden'); };
+}
+
 async function openBookingPopup(recordId) {
   const [bookings, followups, owner] = await Promise.all([getAll('bookings'), getAll('followups'), isOwner()]);
-  const b = bookings.find(item => item.record_id === recordId);
+  const b = resolveBookingRecord(bookings, recordId, '');
   if (!b) return;
 
   const today = localTodayIso();
@@ -676,7 +724,7 @@ async function openBookingPopup(recordId) {
         <label style="font-size:12px;color:var(--muted);display:block;margin-top:6px">Planned Salon Visit Date</label>
         <input type="date" name="visit_date" value="${b.date || ''}" />
         <label style="font-size:12px;color:var(--muted);display:block;margin-top:6px">Next Follow-up Date</label>
-        <input type="date" name="followup_date" value="${b.followup_date || ''}" ${['Booked', 'Completed', 'Not Interested'].includes(b.stage) ? '' : 'required'} />
+        <input type="date" name="followup_date" value="${b.followup_date || ''}" ${['booked', 'completed', 'not interested'].includes(String(b.stage || '').trim().toLowerCase()) ? '' : 'required'} />
         <textarea name="discussion" placeholder="What was discussed with the customer?" required></textarea>
         <button class="btn btn-gold btn-sm" type="submit">Save Follow-up & Discussion</button>
       </form>
@@ -796,7 +844,7 @@ async function openBookingPopup(recordId) {
       e.preventDefault();
       const fd = new FormData(fuForm);
       const fuDate = String(fd.get('followup_date') || '').trim();
-      const exemptFromFuDate = ['Booked', 'Completed', 'Not Interested'].includes(b.stage);
+      const exemptFromFuDate = ['booked', 'completed', 'not interested'].includes(String(b.stage || '').trim().toLowerCase());
       if (!fuDate && !exemptFromFuDate) {
         alert('Follow-up date is mandatory unless the booking is Booked, Completed, or Not Interested.');
         return;
@@ -810,6 +858,21 @@ async function openBookingPopup(recordId) {
       const updatedBooking = { ...b, date: visitDateVal, followup_date: nextFuDate, discussions: nextDisc, revision: baseRev + 1, updated_at: now, source: 'PWA' };
       await putRecord('bookings', updatedBooking);
       await queueOperation('bookings', b.record_id, baseRev, updatedBooking);
+
+      if (!fuDate && exemptFromFuDate) {
+        const bPhoneNorm = normalizePhone(b.phone);
+        const stalePending = followups.filter(f =>
+          !f.is_deleted &&
+          !['Completed', 'Confirmed', 'Rejected', 'Rescheduled'].includes(f.status || '') &&
+          (f.linked_booking_id === b.record_id || (bPhoneNorm && normalizePhone(f.phone) === bPhoneNorm))
+        );
+        for (const oldFu of stalePending) {
+          const oldRev = Number(oldFu.revision) || 1;
+          const oldUpdated = { ...oldFu, status: 'Rescheduled', updated_at: now, revision: oldRev + 1 };
+          await putRecord('followups', oldUpdated);
+          await queueOperation('followups', oldFu.record_id, oldRev, oldUpdated);
+        }
+      }
 
       if (fuDate) {
         if (fuDate === today) {
@@ -1209,7 +1272,18 @@ async function renderBookings() {
   else if (bookingFilter === 'Yellow') { filtered = active.filter(isLessPossibleBooking); heading = 'Less Possible Bookings'; }
   else if (bookingFilter === 'Completed') { filtered = active.filter(isCompletedBooking); heading = 'Completed Bookings'; }
   else if (bookingFilter === 'NotInterested') { filtered = active.filter(isNotInterestedBooking); heading = 'Not Interested'; }
-  const list = sortByDateAsc(filtered);
+  const qRaw = String(bookingLookupQuery || '').trim().toLowerCase();
+  const qDigits = normalizePhone(qRaw);
+  const searched = qRaw
+    ? filtered.filter(b => {
+        const nameMatch = String(b.customer_name || '').toLowerCase().includes(qRaw);
+        const codeMatch = String(b.booking_code || '').toLowerCase().includes(qRaw);
+        const phoneNorm = normalizePhone(b.phone);
+        const phoneMatch = (qDigits && phoneNorm.includes(qDigits)) || String(b.phone || '').toLowerCase().includes(qRaw);
+        return nameMatch || codeMatch || phoneMatch;
+      })
+    : filtered;
+  const list = sortByDateAsc(searched);
 
   let filterBar = '';
   if (bookingViewMode === 'hub') {
@@ -1238,9 +1312,15 @@ async function renderBookings() {
   }
 
   const topBar = `
-    <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-      <h3 style="margin:0">${heading} (${list.length})</h3>
-      ${owner ? `<button class="btn btn-gold btn-sm" id="openNewBookingBtn">+ New Booking</button>` : ''}
+    <div class="card" style="display:flex;flex-direction:column;gap:8px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <h3 style="margin:0">${heading} (${list.length})</h3>
+        ${owner ? `<button class="btn btn-gold btn-sm" id="openNewBookingBtn">+ New Booking</button>` : ''}
+      </div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <input id="bookingLookupInput" type="search" value="${bookingLookupQuery.replace(/"/g, '&quot;')}" placeholder="Lookup by name, mobile no., or VT no. (VT-BK-...)" style="margin:0;flex:1" />
+        ${bookingLookupQuery ? `<button class="btn btn-outline btn-sm" id="clearBookingLookupBtn">Clear</button>` : ''}
+      </div>
     </div>
   `;
 
@@ -1261,6 +1341,20 @@ async function renderBookings() {
   document.querySelectorAll('#view-bookings [data-f]').forEach(btn => {
     btn.onclick = () => { bookingFilter = btn.dataset.f; renderBookings(); };
   });
+  const lookupInput = document.getElementById('bookingLookupInput');
+  if (lookupInput) {
+    lookupInput.oninput = () => {
+      bookingLookupQuery = lookupInput.value;
+      renderBookings();
+    };
+  }
+  const clearLookupBtn = document.getElementById('clearBookingLookupBtn');
+  if (clearLookupBtn) {
+    clearLookupBtn.onclick = () => {
+      bookingLookupQuery = '';
+      renderBookings();
+    };
+  }
   const newBtn = document.getElementById('openNewBookingBtn');
   if (newBtn) newBtn.onclick = openNewBookingModal;
 
@@ -1628,7 +1722,7 @@ async function renderCustomers() {
   const makeupList = Array.from(makeupMap.values()).sort((a, b) => a.name.localeCompare(b.name));
 
   const renderRow = (c) => `
-    <div style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;${c.record_id ? 'cursor:pointer' : ''}" ${c.record_id ? `data-open="${c.record_id}"` : ''}>
+    <div style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer" data-cust-open="${c.record_id || ''}" data-cust-name="${encodeURIComponent(c.name || '')}" data-cust-phone="${encodeURIComponent(c.phone || '')}" data-cust-meta="${encodeURIComponent(c.meta || '')}">
       <div>
         <strong>${c.name}</strong> — ${c.phone || '-'}
         <div style="font-size:12px;color:var(--muted)">${c.meta}</div>
@@ -1646,8 +1740,21 @@ async function renderCustomers() {
       ${makeupList.map(renderRow).join('') || '<div style="font-size:13px;color:var(--muted)">No makeup customers yet.</div>'}
     </div>`;
 
-  document.querySelectorAll('#view-customers [data-open]').forEach(el => {
-    el.onclick = () => openBookingPopup(el.dataset.open);
+  document.querySelectorAll('#view-customers [data-cust-open]').forEach(el => {
+    el.onclick = () => {
+      const recId = el.dataset.custOpen;
+      const phone = decodeURIComponent(el.dataset.custPhone || '');
+      const resolved = resolveBookingRecord(activeBookings, recId, phone);
+      if (resolved) {
+        openBookingPopup(resolved.record_id);
+      } else {
+        openCustomerContactPopup({
+          name: decodeURIComponent(el.dataset.custName || 'Customer'),
+          phone,
+          meta: decodeURIComponent(el.dataset.custMeta || 'Synced customer')
+        });
+      }
+    };
   });
 }
 
